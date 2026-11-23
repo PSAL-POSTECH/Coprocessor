@@ -6,6 +6,7 @@
 #define TPU_MXU_HPP
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -143,11 +144,29 @@ class Mxu : public Component {
     bool pushed = false, latched = false;
     bool staged_int8 = false, active_int8 = false;
   };
+  // The weights a latch made active, by depth: weight[depth * width + column], so that one depth's weights of all the
+  // columns are side by side, and whether one of them is a NaN.
+  struct Active {
+    std::vector<float> weight;
+    bool nan = false;
+    void latch(const Rows &staged) {
+      const size_t width = staged.size();
+      weight.assign(width * width, 0.0f);
+      nan = false;
+      for (size_t column = 0; column < width; column++)
+        for (size_t depth = 0; depth < width; depth++) {
+          const float w = staged[column][depth];
+          weight[depth * width + column] = w;
+          nan |= std::isnan(w);
+        }
+    }
+  };
   // One array's values (Spike): the upper half each operand's vmatprep holds; per column, of registers x lanes, its
   // weight at each depth as the pushes left them (staged) and as the last latch took them (active).
   struct Values {
     Rows upper[2];
-    Rows staged, active;
+    Rows staged;
+    Active active;
   };
   // A row's outputs: whether its inputs were int8, and (Spike) each column's 32 bits, a single's or an int32's.
   struct Out {
@@ -383,7 +402,7 @@ class Mxu : public Component {
     const uint32_t field = cp::rs1(insn), word = rows_a_cycle(field & FORMAT);
     const bool latch = field & LATCH;
     values([&](const Host &) {
-      if (latch) a.values.active = a.values.staged;
+      if (latch) a.values.active.latch(a.values.staged);
     });
     for (uint64_t row = 0; row < rows; row++) {
       Input in{row % word ? 0 : word, {(field & FORMAT) == INT8, {}}};
@@ -427,18 +446,49 @@ class Mxu : public Component {
     std::vector<uint32_t> out(width);
     for (uint32_t k = 0; k < width; k++)
       input[k] = k < lanes ? word_element(get<uint32_t>(host, k, cp::rs2(insn), word), slot, format, e5m2(insn)) : v.upper[INPUTS][k - lanes][row];
+    const std::vector<float> &weight = v.active.weight;
+    if (format != INT8 && !v.active.nan && fast_output(input, weight, out)) return out;
     for (uint32_t column = 0; column < width; column++) {
       if (format == INT8) {
         uint32_t sum = 0;
-        for (uint32_t k = 0; k < width; k++) sum += static_cast<uint32_t>(int8_of(input[k]) * int8_of(v.active[column][k]));
+        for (uint32_t k = 0; k < width; k++) sum += static_cast<uint32_t>(int8_of(input[k]) * int8_of(weight[k * width + column]));
         out[column] = sum;
         continue;
       }
       float sum = 0;
-      for (uint32_t k = 0; k < width; k++) sum = multiply_add(sum, input[k], v.active[column][k]);
+      for (uint32_t k = 0; k < width; k++) sum = multiply_add(sum, input[k], weight[k * width + column]);
       std::memcpy(&out[column], &sum, sizeof sum);
     }
     return out;
+  }
+
+  // output() of float inputs with the columns side by side: each column's sum is the same, a depth at a time in the
+  // same order, and a depth's multiply and add are two roundings (fp-contract off), as multiply_add's are. It gives
+  // multiply_add's value only while no NaN is in the way (a NaN's bits depend on which operand carries it), so it
+  // says false, with nothing written, when an input or a sum is a NaN (the weights were checked at the latch); the
+  // sums of columns that hold no NaN then cannot hide one: a NaN stays through every later add.
+#if defined(__GNUC__) && !defined(__clang__)
+  __attribute__((optimize("fp-contract=off")))
+#endif
+  static bool fast_output(const Row &input, const std::vector<float> &weight, std::vector<uint32_t> &out) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const size_t width = input.size();
+    for (float x : input)
+      if (std::isnan(x)) return false;
+    thread_local std::vector<float> sum;
+    sum.assign(width, 0.0f);
+    float *const acc = sum.data();
+    for (size_t k = 0; k < width; k++) {
+      const float x = input[k];
+      const float *const w = &weight[k * width];
+      for (size_t column = 0; column < width; column++) acc[column] = acc[column] + x * w[column];
+    }
+    for (float r : sum)
+      if (std::isnan(r)) return false;
+    std::memcpy(out.data(), acc, width * sizeof(float));
+    return true;
   }
 
   static constexpr const char *LANES_KEY = "vpu_num_lanes";
