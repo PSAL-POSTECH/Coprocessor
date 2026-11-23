@@ -57,6 +57,8 @@ class Sfu : public Component {
     eup_input_.configure(entries);
     eup_output_.configure(entries);
   }
+  // Registers and its own state only: no memory of the host's, so no Spike trap.
+  bool may_trap(const Insn &) const override { return false; }
   void reset() override { moved_ = 0; }
   // The EUP's finished register leaves (a special function's last completes it); a queued push register enters, else
   // the head's next register; then the head instruction.

@@ -100,6 +100,8 @@ class Mxu : public Component {
       arrays_[i]->configure(stages, entries);
     }
   }
+  // Registers and its own state only: no memory of the host's, so no Spike trap.
+  bool may_trap(const Insn &) const override { return false; }
   void reset() override {
     for (size_t i = 0; i < units_; i++) arrays_[i]->state = {}, arrays_[i]->values = {}, arrays_[i]->in_line = 0;
   }

@@ -58,6 +58,8 @@ class Misc : public cp::Component {
     dma_.configure(config);
   }
   void reset() override { dma_.reset(); }
+  // Only a transfer touches the host's memory.
+  bool may_trap(const Insn &insn) const override { return transfer(insn); }
   // Up to the issue width of the instructions issued before this cycle: each writes its values and is done. A
   // transfer on a machine with no scratchpad is a fault (mvin2 and mvin3 are mvin's); one that leaves the scratchpad
   // (Spike only, where the values run) a fault with Dma::INVALID_SPAD_ACCESS.

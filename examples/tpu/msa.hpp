@@ -45,6 +45,8 @@ class Msa : public Component {
     pop_.set_width(entries);
     lanes_ = static_cast<uint32_t>(lanes);
   }
+  // Registers and its own state only: no memory of the host's, so no Spike trap.
+  bool may_trap(const Insn &) const override { return false; }
   void reset() override {
     weights_ = {};
     format_ = 0;
