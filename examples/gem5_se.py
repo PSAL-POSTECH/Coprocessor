@@ -1,4 +1,5 @@
 # Test fixture for the example and the tests: gem5's default MinorCPU pool plus the accelerator units.
+# The CPU's VLEN is the description's vpu_vector_length_bits (256 without one).
 # Usage: gem5.opt gem5_se.py --model M.so [--config machine.yml] [--units N] [--max-in-flight N] [--ready-warn-cycles N] [...] BINARY
 import argparse
 import sys
@@ -6,13 +7,12 @@ import sys
 import m5
 from m5.objects import *
 
-from machine_description import machine_description
+from machine_description import machine_description, vlen_bits
 
 parser = argparse.ArgumentParser()
 parser.add_argument("binary")
 parser.add_argument("--model", required=True)
 parser.add_argument("--config", help="machine description (YAML) the model is configured from")
-parser.add_argument("--vlen", type=int, default=256)
 parser.add_argument("--max-ticks", type=int, help="stop the simulation after this many ticks")
 parser.add_argument("--units", type=int, default=1, help="accelerator units, each naming the model")
 parser.add_argument("--max-in-flight", type=int, help="each unit's coprocessorMaxInFlight, when not gem5's default")
@@ -44,7 +44,7 @@ system.mem_mode = "timing"
 system.mem_ranges = [AddrRange("512MB")]
 
 system.cpu = RiscvMinorCPU(executeFuncUnits=ExampleFUPool())
-system.cpu.ArchISA.vlen = args.vlen
+system.cpu.ArchISA.vlen = vlen_bits(settings, args.config)
 
 system.membus = SystemXBar()
 system.cpu.icache_port = system.membus.cpu_side_ports
