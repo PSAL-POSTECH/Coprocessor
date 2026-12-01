@@ -184,12 +184,12 @@ trap is re-read after its write, the same hazard as before.
 
 | message | grepped at | producer |
 |---|---|---|
-| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | `tests/tpuv6e/functional/run.sh:58-59` | framework `until`; no fault was called |
-| `tpu: vexp: an element of 64 bits is not supported`; `tpu: systolic pop: 1 elements asked, 0 computed`; `tpu: systolic input push: no weight was pushed before it`; `tpu: systolic: format 3 names no element of 8 bits`; `tpu: systolic pop: a pop to bfloat16 is not modeled`; `tpu: systolic: format 1 names no element of 32 bits`; `tpu: xlu pop: 8 elements asked, 3 left`; `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16`; `tpu: msa pop: 8 elements asked, 3 computed`; `tpu: msa push: its elements are words of 32 bits, not of 16` (exit 1) | `tests/tpu/functional/run.sh:156-166` | the component's `fault()` at the head of `insns()` |
-| `XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)` (exit 201) | `tests/tpu/functional/run.sh:162` | xlu `fault()` with exit_code 201 |
-| `MVIN ERROR: Scratchpad address overflow: 0xd0080000` (exit 200) | `tests/tpu/functional/run.sh:167` | `Dma::mvin` inside `values()` |
-| the 12 `tpu: vpop/vmatmul/vmatpush/vmatprep: …` texts | `tests/tpuv6e/functional/run.sh:50-69` | MXU `carried` → `fault()` |
-| the 4 lanes x lanes texts | `tests/tpuv3/functional/run.sh:67-71` | MXU `carried` → `fault()` |
+| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | `tests/tpuv6e/functional/run.sh:55-56` | framework `until`; no fault was called |
+| `tpu: vexp: an element of 64 bits is not supported`; `tpu: systolic pop: 1 elements asked, 0 computed`; `tpu: systolic input push: no weight was pushed before it`; `tpu: systolic: format 3 names no element of 8 bits`; `tpu: systolic pop: a pop to bfloat16 is not modeled`; `tpu: systolic: format 1 names no element of 32 bits`; `tpu: xlu pop: 8 elements asked, 3 left`; `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16`; `tpu: msa pop: 8 elements asked, 3 computed`; `tpu: msa push: its elements are words of 32 bits, not of 16` (exit 1) | `tests/tpu/functional/run.sh:154-164` | the component's `fault()` at the head of `insns()` |
+| `XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)` (exit 201) | `tests/tpu/functional/run.sh:160` | xlu `fault()` with exit_code 201 |
+| `MVIN ERROR: Scratchpad address overflow: 0xd0080000` (exit 200) | `tests/tpu/functional/run.sh:165` | `Dma::mvin` inside `values()` |
+| the 12 `tpu: vpop/vmatmul/vmatpush/vmatprep: …` texts | `tests/tpuv6e/functional/run.sh:47-66` | MXU `carried` → `fault()` |
+| the 4 lanes x lanes texts | `tests/tpuv3/functional/run.sh:65-69` | MXU `carried` → `fault()` |
 | `… '0' is not a pipeline depth: at least 1`, `… '0' is not an issue width: at least 1`, `tpu_mxu_queue_entries: '1' …`, `tpu_mxu_bound_to_lanes: '2' …`, `reports: … latency: '8 cycles' …` | `tests/tpu/run.sh`, `tests/tpuv3/run.sh`, `tests/contract/run.sh` | `configure()` throwing `ConfigError` before any block's own `invalid_argument` |
 
 ## 6. Statistics
@@ -226,7 +226,7 @@ What `tests/stats/run.sh` pins: `listed` finds exactly the eight counters of
 
 | test | old | new | why |
 |---|---|---|---|
-| `tests/contract/route_once.cc:55,57,62`: issue at 1, four beats one a cycle | done at 6 (FACT `vcix_cp.hpp:444,956`) | **5** for the copy, the assigned model and the original (FACT `verify/eng/check`) | no arrival stamp; rewrite "handler ran once" as "a copy's cycle() ticks its own blocks"; verdict text `tests/contract/run.sh:103` |
+| `tests/contract/route_once.cc:55,57,62`: issue at 1, four beats one a cycle | done at 6 (FACT `vcix_cp.hpp:444,956`) | **5** for the copy, the assigned model and the original (FACT `verify/eng/check`) | no arrival stamp; rewrite "handler ran once" as "a copy's cycle() ticks its own blocks"; verdict text `tests/contract/run.sh:147` |
 | `tests/tpu/run.sh:159-161` Misc "1 cycles after its issue" | 1 | **1** | pop and complete at t+1 |
 | issue → Pipeline of L → ready (e.g. `tests/tpu/run.sh:52-54`, L=10) | L | **L+1** (FACT `verify/sm/units`: 11) | the pop happens in `tick(t+1)` |
 
@@ -269,7 +269,7 @@ Additions (each needed by something FACT in the repo or a review finding):
 
 Decisions 1-5 are final (DESIGN.md §8):
 1. No `Pipeline::hold()`: the MinorFU rule stands; systolic.sv's bubble freeze is a known, untested difference
-   (`tests/rtl/run.sh:62-66` passes without it, FACT `verify`).
+   (`tests/rtl/run.sh:67-71` passes without it, FACT `verify`).
 2. A pop whose rows are still to come is accepted and waits at the head of `insns()`; the `ports.cc` drivers are to
    offer instructions in program order.
 3. The Spike progress rule "waiting lives in a block" stays; no `moved()` hatch.

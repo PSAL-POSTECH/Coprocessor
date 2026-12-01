@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The examples/rtl models: the array's values and stall against libtpu.so's, its gem5 timing lines, a wrong out_tag.
-# Skipped (exit 0) when the build has no RTL models. Usage: tests/rtl/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# The examples/rtl models: the array's values (on Spike and on QEMU) and stall against libtpu.so's, its gem5 timing
+# lines, a wrong out_tag. Skipped (exit 0) when the build has no RTL models.
+# Usage: tests/rtl/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"
@@ -22,42 +23,46 @@ report() {
 
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$FUNCTIONAL/kernels.S" -o "$OUT/kernels.o" &&
   riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -I"$FUNCTIONAL" \
-    -Wl,--section-start=.kernel=0x2000000 "$EXAMPLE/systolic/values.c" "$OUT/kernels.o" -o "$OUT/values" ||
+    -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 "$EXAMPLE/systolic/values.c" "$OUT/kernels.o" -o "$OUT/values" ||
   { echo "FAIL  systolic/values.c does not build"; exit 2; }
 rv_program "$EXAMPLE/systolic/timing.S" "$OUT/timing" || { echo "FAIL  systolic/timing.S does not build"; exit 2; }
 
-# values <model> <schedule, or ""> <name> [machine]: the array's program, its output to $OUT/<name>.out; prints the exit status
+# values <model> <schedule, or ""> <name> [machine]: the array's program on $SIM, its output to $OUT/$SIM/<name>.out;
+# prints the exit status
 values() {
-  RTL_SCHEDULE=$2 spike_run "$BUILD/lib$1.so" "${4:-$FUNCTIONAL/machine.yml}" "$OUT/values" --kernel-addr=2000000:2100000 \
-    < /dev/null > "$OUT/$3.out" 2> "$OUT/$3.err"
+  sim_command "$SIM" "$BUILD/lib$1.so" "${4:-$FUNCTIONAL/machine.yml}" --kernel-addr=2000000:2100000 || { echo 2; return; }
+  RTL_SCHEDULE=$2 "${SIM_COMMAND[@]}" "$OUT/values" < /dev/null > "$OUT/$SIM/$3.out" 2> "$OUT/$SIM/$3.err"
   echo $?
 }
-same() { if cmp -s "$OUT/${2:-reference}.out" "$OUT/$1.out"; then echo same; else echo differs; fi; }
+same() { if cmp -s "$OUT/$SIM/${2:-reference}.out" "$OUT/$SIM/$1.out"; then echo same; else echo differs; fi; }
 
 { cat "$FUNCTIONAL/machine.yml"
   printf 'tpu_systolic_queue_entries: 64\ntpu_systolic_command_queue: 2\ntpu_systolic_in_rows_per_cycle: 1\n'
   printf 'tpu_systolic_pop_rows_per_cycle: 1\ntpu_systolic_weight_waits: 0\n'; } > "$OUT/rtl-nowait.yml"
-echo "-- systolic array: values, against libtpu.so"
-values tpu "" reference > /dev/null
-for schedule in "" slow; do
-  name=systolic-${schedule:-default}
-  rc=$(values rtl_systolic "$schedule" "$name")
-  report "exit $rc, $(same "$name")" "exit 0, same" \
-    "rtl_systolic under ${schedule:-the default schedule}: values as libtpu.so's"
+for SIM in spike qemu; do
+  mkdir -p "$OUT/$SIM"
+  echo "-- systolic array: values, against libtpu.so, on $SIM"
+  values tpu "" reference > /dev/null
+  for schedule in "" slow; do
+    name=systolic-${schedule:-default}
+    rc=$(values rtl_systolic "$schedule" "$name")
+    report "exit $rc, $(same "$name")" "exit 0, same" \
+      "rtl_systolic under ${schedule:-the default schedule}: values as libtpu.so's"
+  done
+  differing=
+  for seed in 1 2 3 4 5 6 7 8 9 10; do
+    rc=$(values rtl_systolic "random:$seed:12" "systolic-random-$seed-12")
+    [ "$rc $(same "systolic-random-$seed-12")" = "0 same" ] || differing="$differing $seed"
+  done
+  report "seeds not exit 0 and same:${differing:- none}" "seeds not exit 0 and same: none" \
+    "rtl_systolic under random:1:12 to random:10:12: values as libtpu.so's"
+  rc=$(values rtl_systolic_nowait "" systolic-nowait)
+  report "exit $rc, $(same systolic-nowait)" "exit 0, differs" \
+    "rtl_systolic_nowait (WEIGHT_WAITS=0) under the default schedule: a weight push overtakes older inputs, values differ"
+  rc=$(values tpu "" nowait-reference "$OUT/rtl-nowait.yml")
+  report "exit $rc, $(same systolic-nowait nowait-reference)" "exit 0, same" \
+    "libtpu.so under tpu_systolic_weight_waits: 0: older inputs meet the new weights in the same PEs as on the RTL"
 done
-differing=
-for seed in 1 2 3 4 5 6 7 8 9 10; do
-  rc=$(values rtl_systolic "random:$seed:12" "systolic-random-$seed-12")
-  [ "$rc $(same "systolic-random-$seed-12")" = "0 same" ] || differing="$differing $seed"
-done
-report "seeds not exit 0 and same:${differing:- none}" "seeds not exit 0 and same: none" \
-  "rtl_systolic under random:1:12 to random:10:12: values as libtpu.so's"
-rc=$(values rtl_systolic_nowait "" systolic-nowait)
-report "exit $rc, $(same systolic-nowait)" "exit 0, differs" \
-  "rtl_systolic_nowait (WEIGHT_WAITS=0) under the default schedule: a weight push overtakes older inputs, values differ"
-rc=$(values tpu "" nowait-reference "$OUT/rtl-nowait.yml")
-report "exit $rc, $(same systolic-nowait nowait-reference)" "exit 0, same" \
-  "libtpu.so under tpu_systolic_weight_waits: 0: older inputs meet the new weights in the same PEs as on the RTL"
 
 echo "-- systolic array: where the stall modes part, against libtpu.so's RTL keys, with no simulator"
 "$BUILD/rtl_stall" "$BUILD/librtl_systolic.so" "$BUILD/libtpu.so" > "$OUT/stall.log" 2>&1

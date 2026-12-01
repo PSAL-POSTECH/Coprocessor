@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# The tpu example's values on Spike: each program's output against what the Spike its units came from printed
-# (from-old-spike.sha256), against this model's own where it has gone past that Spike (this-model.sha256), or against a
-# formula. Called by tests/tpu/run.sh.
-# Usage: tests/tpu/functional/run.sh <build-dir> <spike> <pk> [old spike: also run, outputs compared byte by byte]
+# The tpu example's values on Spike or QEMU, each program against the old Spike's output (from-old-spike.sha256), this
+# model's own (this-model.sha256) or a formula; run by tests/tpu/run.sh for each simulator.
+# Usage: [SIM=spike|qemu] [QEMU=<qemu-riscv64>] tests/tpu/functional/run.sh <build-dir> <spike> <pk> [old spike: also run, outputs compared byte by byte]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=../../../setup/versions.env
-source "$HERE/../../../setup/versions.env"
 [ $# -ge 3 ] || { sed -n '2,4p' "${BASH_SOURCE[0]}" >&2; exit 2; }
-BUILD=$(cd "$1" && pwd) || exit 2
-SPIKE=$2 PK=$3 OLD=${4:-}
+source "$HERE/../../../scripts/sim.sh" "$1" "$2" "$3"
+SIM=${SIM:-spike}
+OLD=; [ "$SIM" = spike ] && OLD=${4:-}
 MODEL="$BUILD/libtpu.so"
-OUT="$BUILD/tpu-functional"
-for needed in "$MODEL" "$SPIKE" "$PK" ${OLD:+"$OLD"}; do
+OUT="$BUILD/tpu-functional-$SIM"
+for needed in "$MODEL" ${OLD:+"$OLD"}; do
   [ -e "$needed" ] || { echo "$needed: not found" >&2; exit 2; }
 done
-[ -d "$TOOLCHAIN_ROOT/bin" ] && PATH="$TOOLCHAIN_ROOT/bin:$PATH"
 failed=0
 rm -rf "$OUT" && mkdir -p "$OUT" || exit 2
 
@@ -25,7 +22,7 @@ KERNEL_RANGE=2000000:2100000
 
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$HERE/kernels.S" -o "$OUT/kernels.o" || { echo "FAIL  kernels.S does not build"; exit 2; }
 for program in special systolic cross_lane msa dma refused pack unpack minmax eup xlu_fold xlu_pattern; do
-  riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=.kernel=$KERNEL_BASE \
+  riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
     "$HERE/$program.c" "$OUT/kernels.o" -o "$OUT/$program" || { echo "FAIL  $program.c does not build"; exit 2; }
 done
 
@@ -33,8 +30,8 @@ done
 on_model() {
   local name=$1 options=(); shift
   while [ "$1" != -- ]; do options+=("$1"); shift; done; shift
-  timeout 900 "$SPIKE" --extlib="$MODEL" --isa=rv64gcv_zfh_xcoprocessor --machine-config="$HERE/machine.yml" \
-    --kernel-addr=$KERNEL_RANGE "${options[@]}" "$PK" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
+  sim_command "$SIM" "$MODEL" "$HERE/machine.yml" --kernel-addr=$KERNEL_RANGE "${options[@]}" || return
+  timeout 900 "${SIM_COMMAND[@]}" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
 }
 # The same machine, as the old Spike takes it.
 on_old() {

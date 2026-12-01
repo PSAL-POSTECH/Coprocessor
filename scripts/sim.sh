@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by the run scripts: which simulators to use, and how each one is started.
-# Reads the caller's positional arguments [build-dir [spike [pk [gem5.opt]]]].
+# Reads the caller's positional arguments [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]].
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../setup/versions.env
@@ -10,10 +10,11 @@ BUILD="${1:-${BUILD:-$REPO/build}}"
 SPIKE="${2:-${SPIKE:-$SPIKE_BIN}}"
 PK="${3:-${PK:-$PK_BIN}}"
 GEM5="${4:-${GEM5:-$GEM5_BIN}}"
+QEMU="${5:-${QEMU:-$QEMU_BIN}}"
 
-for needed in "$BUILD" "$SPIKE" "$PK" "$GEM5"; do
+for needed in "$BUILD" "$SPIKE" "$PK" "$GEM5" "$QEMU"; do
   [ -e "$needed" ] && continue
-  echo "$needed: not found -- run setup/setup.sh, or pass [build-dir [spike [pk [gem5.opt]]]]" >&2
+  echo "$needed: not found -- run setup/setup.sh, or pass [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]" >&2
   exit 2
 done
 BUILD="$(cd "$BUILD" && pwd)" || { echo "$BUILD: cannot resolve the build directory" >&2; exit 2; }
@@ -27,12 +28,50 @@ rv_program() {
   riscv64-unknown-elf-gcc -static "${@:3}" "$2.o" -o "$2" || return
 }
 
-# spike_run <model.so> <machine.yml, or ""> <elf> [spike options]
+# spike_command <model.so> <machine.yml, or ""> [spike options]
+# Sets SIM_COMMAND to the command that runs a program under Spike, the program (and its arguments) to follow.
 # A machine description says the lanes, the scratchpad and VLEN; without one, VLEN is given here.
-spike_run() {
+spike_command() {
   local machine=(--varch=vlen:256,elen:64)
   [ -n "$2" ] && machine=("--machine-config=$2")
-  "$SPIKE" --extlib="$1" --isa=rv64gcv_zfh_xcoprocessor "${machine[@]}" "${@:4}" "$PK" "$3"
+  SIM_COMMAND=("$SPIKE" --extlib="$1" --isa=rv64gcv_zfh_xcoprocessor "${machine[@]}" "${@:3}" "$PK")
+}
+
+# spike_run <model.so> <machine.yml, or ""> <elf> [spike options]
+spike_run() {
+  spike_command "$1" "$2" "${@:4}" && "${SIM_COMMAND[@]}" "$3"
+}
+
+# qemu_command <model.so> <machine.yml> [--base-path=dir] [--trace=file]
+# Sets SIM_COMMAND to the command that runs a program under QEMU linux-user (options come from the environment).
+# Every machine value is the description's; the compute-kernel range is the ELF's. --trace logs the translated code to <file>.
+qemu_command() {
+  local option trace=()
+  SIM_COMMAND=(env "PYTORCHSIM_EXTLIB=$1" "PYTORCHSIM_MACHINE_CONFIG=$2")
+  for option in "${@:3}"; do
+    case "$option" in
+      --base-path=*) SIM_COMMAND+=("PYTORCHSIM_BASE_PATH=${option#*=}") ;;
+      --trace=*) trace=(-d in_asm -D "${option#*=}") ;;
+      *) echo "qemu_command: $option: not an option QEMU takes from the environment" >&2; return 2 ;;
+    esac
+  done
+  SIM_COMMAND+=("$QEMU" "${trace[@]}")
+}
+
+# qemu_run <model.so> <machine.yml> <elf> [qemu_command options]
+qemu_run() {
+  qemu_command "$1" "$2" "${@:4}" && "${SIM_COMMAND[@]}" "$3"
+}
+
+# sim_command <spike|qemu> <model.so> <machine.yml> [--kernel-addr=lo:hi] [--base-path=dir]
+# SIM_COMMAND for either: the options both take, in Spike's spelling. --kernel-addr is Spike's way to say the kernel
+# range; QEMU reads it from the ELF, so it is not passed there.
+sim_command() {
+  local sim=$1 options=() option
+  for option in "${@:4}"; do
+    [ "$sim" = qemu ] && [[ $option == --kernel-addr=* ]] || options+=("$option")
+  done
+  "${sim}_command" "${@:2:2}" "${options[@]}"
 }
 
 # gem5_run <output-dir> <model.so> <machine.yml, or ""> <elf> [fixture options]
@@ -70,4 +109,12 @@ spike_illegal() {
 gem5_illegal() {
   local insn=${2:-'[0-9a-f]{8}'}
   grep -Eq "panic: Illegal instruction 0x[0-9a-f]*$insn at pc .*: no Coprocessor model owns it\$" "$1"
+}
+
+# qemu_illegal <log> [insn as 8 hex digits]: the program died of SIGILL, as QEMU says it, and the last instruction QEMU
+# translated is the one (<log>.in_asm, from qemu_run's --trace=<log>.in_asm)
+qemu_illegal() {
+  local insn=${2:-'[0-9a-f]{8}'}
+  grep -Fq 'Illegal instruction' "$1" &&
+    grep -E '^0x[0-9a-f]+: ' "$1.in_asm" | tail -n 1 | grep -Eq "^0x[0-9a-f]+: +0*$insn "
 }

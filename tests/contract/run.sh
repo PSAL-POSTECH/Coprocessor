@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The rules of the interface, one section each. Usage: tests/contract/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# The rules of the interface, one section each. Usage: tests/contract/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"
@@ -11,8 +11,12 @@ missed=()
 run() {
   local sim=$1 name=$2 model=$3 description=$4 program=$5
   log="$BUILD/$name.$sim.log"
-  if [ "$sim" = spike ]; then spike_run "$BUILD/lib$model.so" "$description" "$BUILD/$program" > "$log" 2>&1
-  else gem5_run "$BUILD/m5out-$name" "$BUILD/lib$model.so" "$description" "$BUILD/$program" "${@:6}" > "$log" 2>&1; fi
+  [ -z "$description" ] && [ $sim != gem5 ] && description="$BUILD/machine.yml"
+  case $sim in
+    spike) spike_run "$BUILD/lib$model.so" "$description" "$BUILD/$program" > "$log" 2>&1 ;;
+    qemu) qemu_run "$BUILD/lib$model.so" "$description" "$BUILD/$program" --trace="$log.in_asm" > "$log" 2>&1 ;;
+    gem5) gem5_run "$BUILD/m5out-$name" "$BUILD/lib$model.so" "$description" "$BUILD/$program" "${@:6}" > "$log" 2>&1 ;;
+  esac
   rc=$?
 }
 miss() { missed+=("$1"); }
@@ -32,8 +36,8 @@ for name in unowned pair forty queue speculated waited asleep vstart frm status;
   options=(); [ $name = status ] && options=(-nostdlib -Wl,-N,-Ttext=0x80000000,--no-warn-rwx-segments)
   rv_program "$HERE/$name.S" "$BUILD/$name" "${options[@]}" || { echo "FAIL  $name.S does not build"; exit 2; }
 done
-# What Spike takes its machine from; gem5 has its own in its configuration.
-MACHINE='vpu_num_lanes: 4\nvpu_spad_size_kb_per_lane: 128\nvpu_vector_length_bits: 256\n'
+MACHINE='vpu_num_lanes: 4\nvpu_spad_size_kb_per_lane: 128\nvpu_spad_base_vaddr: 0xD0000000\nvpu_vector_length_bits: 256\nisa: rv64gcv_zfh_zvfh_zvfbfmin_zvfp8\n'
+printf "$MACHINE" > "$BUILD/machine.yml"
 printf "${MACHINE}latency: 8 cycles\n" > "$BUILD/malformed.yml"
 printf -- '- plain: 8\n' > "$BUILD/not_a_mapping.yml"
 printf 'latency: 10\ndepth: 1\n' > "$BUILD/one_at_a_time.yml"
@@ -44,12 +48,16 @@ log="$BUILD/header.log"
 cmp "$REPO/include/coprocessor.h" "$SPIKE_ROOT/riscv/coprocessor.h" > "$log" 2>&1; rc=$?
 ended 0
 verdict "Spike's copy of coprocessor.h, in $SPIKE_ROOT/riscv, is this repository's"
+log="$BUILD/header-qemu.log"
+"${CC:-cc}" -fsyntax-only -I"$REPO/include" -DQEMU_HEADER="\"$QEMU_ROOT/target/riscv/coprocessor.h\"" "$HERE/qemu_header.c" > "$log" 2>&1; rc=$?
+ended 0
+verdict "QEMU's coprocessor.h, in $QEMU_ROOT/target/riscv, is a layout-equal prefix of this repository's"
 
 echo "-- ownership"
-for sim in spike gem5; do
+for sim in spike gem5 qemu; do
   run $sim unowned reports "" unowned
   [ "$rc" != 0 ] && ${sim}_illegal "$log" $UNOWNED || miss "exit $rc, not as illegal instruction $UNOWNED"
-  if [ $sim = spike ]; then
+  if [ $sim != gem5 ]; then
     line 1 "[model] execute $OWNED, 0 in flight, 0 commits seen"
     part 1 "[model] "
   else
@@ -63,7 +71,7 @@ for sim in spike gem5; do
 done
 
 echo "-- machine description"
-for sim in spike gem5; do
+for sim in spike gem5 qemu; do
   run $sim values reports "$HERE/values.yml" pair
   ended 0
   grep -F '[config] ' "$log" | diff "$HERE/values.expected" - > "$log.diff" || miss "$(cat "$log.diff")"
@@ -74,13 +82,45 @@ for sim in spike gem5; do
   part 1 "reports: machine description: latency: '8 cycles' is not an unsigned decimal number"
   part 0 "[model] "
   verdict "$sim stops at a malformed number, naming the model, the key and the value"
-done
-for sim in spike gem5; do
+
   run $sim not_a_mapping reports "$BUILD/not_a_mapping.yml" pair
   ended 1
   part 0 "[config] "
   verdict "$sim refuses a description whose top level is not a mapping"
+
+  { cat "$BUILD/machine.yml"; echo "run_base_path: /x"; } > "$BUILD/reserved.yml"
+  run $sim reserved reports "$BUILD/reserved.yml" pair
+  ended 1
+  part + "run_base_path"
+  part 0 "[model] "
+  verdict "$sim refuses a description with run_base_path, the key the base path is handed to the model under"
 done
+for sim in spike qemu; do
+  keys=(vpu_num_lanes vpu_spad_size_kb_per_lane vpu_vector_length_bits)
+  [ $sim = qemu ] && keys+=(vpu_spad_base_vaddr isa)
+  for key in "${keys[@]}"; do
+    grep -v "^$key:" "$BUILD/machine.yml" > "$BUILD/without_$key.yml"
+    run $sim "without_$key" reports "$BUILD/without_$key.yml" pair
+    ended 1
+    part + "$key"
+    part 0 "[model] "
+    verdict "$sim refuses a description with no $key, by name"
+  done
+done
+{ grep -v '^isa:' "$BUILD/machine.yml"; echo "isa: rv64gcv_zfh_zbogus"; } > "$BUILD/unknown_isa.yml"
+run qemu unknown_isa reports "$BUILD/unknown_isa.yml" pair
+ended 1
+part + "zbogus"
+part 0 "[model] "
+verdict "qemu refuses an isa with an extension it does not know, by name"
+
+qemu_command "$BUILD/libreports.so" "$BUILD/machine.yml" || exit 2
+log="$BUILD/cpu_and_machine.qemu.log"
+"${SIM_COMMAND[@]}" -cpu rv64 "$BUILD/pair" > "$log" 2>&1; rc=$?
+ended 1
+part + "-cpu"
+part 0 "[model] "
+verdict "qemu refuses -cpu beside a machine description"
 
 echo "-- model table and instances"
 log="$BUILD/direct.log"
@@ -101,12 +141,12 @@ grep -E '^(PASS|FAIL)  ' "$log"
 ended 0
 verdict "route_once: a copy of a cp model ticks its own blocks and counters: the same cycles as the original"
 
-for sim in spike gem5; do
+for sim in spike gem5 qemu; do
   run $sim no_optional no_optional "" pair
   ended 0
   verdict "$sim runs a table written by hand, tick, ready and reset NULL"
 done
-for sim in spike gem5; do
+for sim in spike gem5 qemu; do
   run $sim null_table null_table "" pair
   ended 1
   part 1 "libnull_table.so: coprocessor_model() returned no table"
@@ -116,6 +156,11 @@ run spike other_abi other_abi "" pair
 ended 1
 part 1 "libother_abi.so has ABI 14, Spike has 13"
 verdict "spike refuses a table of another ABI version"
+
+run qemu other_abi other_abi "" pair
+ended 1
+part 1 "libother_abi.so has ABI 14, QEMU has 13"
+verdict "qemu refuses a table of another ABI version"
 
 run gem5 units reports "$BUILD/one_at_a_time.yml" pair --units 2
 ended 0
@@ -191,14 +236,16 @@ part 0 "[model] issue use: "
 verdict "gem5 warns once of a result that is never ready"
 
 echo "-- processor state"
-run spike vstart print_args "" vstart
-ended 0
-verdict "spike: vstart reads 0 after a model's instruction that began with vstart 3"
+for sim in spike qemu; do
+  run $sim vstart print_args "" vstart
+  ended 0
+  verdict "$sim: vstart reads 0 after a model's instruction that began with vstart 3"
 
-run spike frm reports "" frm
-ended 0
-line 1 "[host] frm 2"
-verdict "spike: a model reads a CSR through the host, as the program left it"
+  run $sim frm reports "" frm
+  ended 0
+  line 1 "[host] frm 2"
+  verdict "$sim: a model reads a CSR through the host, as the program left it"
+done
 
 log="$BUILD/status.gem5.log"
 gem5_bare_run "$BUILD/m5out-status" "$BUILD/libprint_args.so" "$BUILD/status" > "$log" 2>&1; rc=$?

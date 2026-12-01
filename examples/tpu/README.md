@@ -1355,7 +1355,7 @@ function's result issues 11 cycles after it, as on `examples/gem5_se.py`.
 
 ## Running the examples on this page
 
-All of `tests/tpu` runs with `tests/tpu/run.sh [build-dir [spike [pk [gem5.opt]]]]`.
+All of `tests/tpu` runs with `tests/tpu/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]`.
 It leaves each gem5 log as `<build>/tpu-<name>.gem5.log` and the Spike outputs
 under `<build>/tpu-functional/`.
 
@@ -1377,7 +1377,7 @@ before `pk`, so a program with arguments is run with `spike` written out:
 ```
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c tests/tpu/functional/kernels.S -o kernels.o
 riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d \
-    -Wl,--section-start=.kernel=0x2000000 -Itests/tpu/functional show.c kernels.o -o show
+    -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 -Itests/tpu/functional show.c kernels.o -o show
 spike --extlib=build/libtpu.so --isa=rv64gcv_zfh_xcoprocessor \
     --machine-config=tests/tpu/functional/machine.yml --kernel-addr=2000000:2100000 pk show matmul
 

@@ -89,7 +89,7 @@ Because pop runs before push, a full pipeline still takes one row in and one row
   values are the same, and the cycles change only under back-pressure. No test pins EUP back-pressure.
 - **Refusals:** the head's `fault(in, message(...))`. Every refusal prints
   `tpu: <name>: an element of <sew> bits is not supported`. `tpu: vexp: an element of 64 bits is not supported` is
-  grepped at `tests/tpu/functional/run.sh:156` (FACT check).
+  grepped at `tests/tpu/functional/run.sh:154` (FACT check).
 - **Trace:** for sfu_push and sfu_pop it prints `, input queue N, output queue M` from `eup_input.size()` and
   `eup_output.size()`, as today.
 
@@ -136,7 +136,7 @@ Values on Spike are identical, because Spike runs each instruction to its end be
 - `dma_config_desc`, `mvin*` and `mvout` used to write at issue (`on_issue`) and now write at t+1;
 - the others used to write at done (t+1) and still do.
 
-`MVIN ERROR: Scratchpad address overflow: 0x…`, with exit 200 (grepped at `tests/tpu/functional/run.sh:167`), is a
+`MVIN ERROR: Scratchpad address overflow: 0x…`, with exit 200 (grepped at `tests/tpu/functional/run.sh:165`), is a
 `fault(in, why, Dma::INVALID_SPAD_ACCESS)` raised by `Misc::cycle`: `Dma::mvin` / `Dma::mvout` return the why ("" when
 the transfer stayed inside the lane's scratchpad; `MVOUT ERROR: …` the same way), `apply()` passes it up, and the
 instruction is faulted instead of completed. The elements before the overflowing one are already written, as before.
@@ -167,7 +167,7 @@ bursts d. Today `entry` (width 1) and `issue` (width W) were checked at accept, 
 
 The tests that pin the per-cycle limit:
 - `tests/tpu/run.sh:47-51`: "1 cycles after the last issue", four times;
-- `tests/tpu/run.sh:206-207,217-218`: "at most 2" and "at most 3";
+- `tests/tpu/run.sh:210-211,221-222`: "at most 2" and "at most 3";
 - `tests/tpu/ports.cc:228`: `now == 2` every cycle.
 
 The config key's meaning, "W a cycle", is a decision-8 keep.
@@ -203,11 +203,11 @@ producer's `ready()` turns true. Today's fixed-latency path did the same.
 | `tests/tpu/run.sh:52` "commit vexp: N cycles after its issue" ×5 | 10 | **11** | pop at t+1, `function` L, take at t+L+1 (FACT check: 11 ×5) |
 | `tests/tpu/run.sh:64` chain, sfu (L=10): readers / commits | 10 / 10, 11 commit lines | **11 / 11**, 11 lines | producer ready at t+11; reader per A |
 | `tests/tpu/run.sh:66` chain, `tpu_sfu_latency_cycles: 4` | 4 / 4 | **5 / 5** | the same, L=4 |
-| `tests/tpu/run.sh:186` chain on script_systolic.py | 10 | **11** | the same |
+| `tests/tpu/run.sh:190` chain on script_systolic.py | 10 | **11** | the same |
 | `tests/tpu/run.sh:161` Misc "commit X: 1 cycles after its issue" (8 of 10) | 1 | **1** | pop and complete at t+1 (FACT check: ≤ 1) |
 | `tests/tpu/run.sh:164` "issue systolic weight push: 10 cycles after the last issue…" | 10 | **11** | it reads the vexp's v4, so per A it comes 11 after (the systolic queue numbers belong to the systolic design) |
-| `tests/tpu/run.sh:206-207` misc_per_cycle, W=2 | at most 2, all 8 | **2, 8** | §4 accept rule |
-| `tests/tpu/run.sh:217-218` W=3 | 3, 8 | **3, 8** | §4 |
+| `tests/tpu/run.sh:210-211` misc_per_cycle, W=2 | at most 2, all 8 | **2, 8** | §4 accept rule |
+| `tests/tpu/run.sh:221-222` W=3 | 3, 8 | **3, 8** | §4 |
 | `tests/tpu/run.sh:172,225` config errors (`'0' is not a pipeline depth` / `is not an issue width`) | exit 1 | **exit 1**, same text | `ConfigError` is thrown before `Pipeline::configure` |
 | `tests/tpu/ports.cc:191-203` 1000 vexp, one a cycle | all accepted; SFU.instructions 1000 | all accepted; **999** | counted at the pop in `tick(t+1)`, and the 1000th is never ticked |
 | `tests/tpu/ports.cc:227-249` misc: 10 offered | 2 a cycle × 5, instructions 10 of capacity 2, committed 10 | **same** | FACT check; the driver must poll `ready()` (design §8) |
@@ -215,9 +215,9 @@ producer's `ready()` turns true. Today's fixed-latency path did the same.
 | `tests/tpuv3/ports.cc:37`, `tests/tpuv6e/ports.cc:37` lists | 4 units | grows the same way | the same |
 | `tests/tpuv6e/run.sh:126-128` push m8 → pop, L=10 | "issue sfu_pop: **18** cycles after the last issue, 0 in flight, input queue 0, output queue 8"; pop commit 1 after its issue | "issue sfu_pop: **1** cycles after the last issue, **0 or 1** in flight, input queue **8**, output queue **0**"; pop commit **19** after its issue; push issue → pop ready **20** (was 19) | the pop now waits in `insns()`; the push is ready at t+1, and Minor may commit it before the pop's issue in that same cycle; the 8 registers enter one a cycle from t+2, and each is visible in the output L+1 after it entered the EUP (FACT check: push 1→2, pop 2→21) |
 | the same, L=4 | "issue sfu_pop: 12 …" | "issue sfu_pop: 1 …"; pop commit **13**; push → pop ready **14** (was 13) | FACT check: pop 2→15 |
-| `tests/tpu/functional/run.sh:156` refused doubles | `tpu: vexp: an element of 64 bits is not supported`, exit 1 | same | FACT check |
-| `tests/tpu/functional/run.sh:167` overflow | `MVIN ERROR: …0xd0080000`, exit 200 | same (FACT check) | `fault(in, why, 200)` from `Misc::cycle`, the why returned by `Dma::mvin` inside `values()` |
-| `tests/tpu/functional/run.sh:107-109` eup, special, pack, unpack, dma, cross_lane… | values | same | values code unchanged; FACT check for the eup round trip, vexp and vlane_idx |
+| `tests/tpu/functional/run.sh:154` refused doubles | `tpu: vexp: an element of 64 bits is not supported`, exit 1 | same | FACT check |
+| `tests/tpu/functional/run.sh:165` overflow | `MVIN ERROR: …0xd0080000`, exit 200 | same (FACT check) | `fault(in, why, 200)` from `Misc::cycle`, the why returned by `Dma::mvin` inside `values()` |
+| `tests/tpu/functional/run.sh:105-107` eup, special, pack, unpack, dma, cross_lane… | values | same | values code unchanged; FACT check for the eup round trip, vexp and vlane_idx |
 
 The tpuv6e line at `:126-128` must be rewritten to pin the new issue line and the pop's commit line. The current test
 pins only issue lines, and the wait has moved from the issue to the commit.

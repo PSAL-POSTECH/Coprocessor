@@ -175,28 +175,28 @@ Latency from issue at t, with nothing ahead (DERIVED):
   of all four formats, every pop width and a shift. 7 of 7 are the same.
 - **Refusal messages:** every message below, with exit 1. The stderr of old and new is byte-identical over 22
   refusal programs (FACT, harness). The programs follow `tests/tpuv6e/functional/mxu.c:120-160`,
-  `tests/tpuv3/functional/run.sh:67-71` and `tests/tpu/functional/refused.c:52-56`.
+  `tests/tpuv3/functional/run.sh:65-69` and `tests/tpu/functional/refused.c:52-56`.
 
 | message | grepped at | new producer |
 |---|---|---|
-| `tpu: vpop: 1 rows asked of the upper half, 0 computed` | tpuv6e/functional/run.sh:50 | `fault`, idle array |
-| `tpu: vmatmul: no vmatprep of its upper half came before it` | :51 | `carried`, `fault` |
-| `tpu: vmatpush: no vmatprep of its upper half came before it` | :52 | `carried`, `fault` |
-| `tpu: vmatpush: 1 rows, and the vmatprep before it held 2` | :53 | `carried`, `fault` |
-| `tpu: vmatmul: no weight was pushed before it` | :54 | `carried`, `fault` |
-| `tpu: vmatmul: no weights were latched before it, and it does not latch` | :55 | `carried`, `fault` |
-| `tpu: vmatpush: field 3 names no half of the depth: [4:3] is 1 or 2` | :56 | `carried`, `fault` |
-| `tpu: vmatpush: [4:3] 3 is the v6e's vmatpush3, which is not modelled` | :57 | `carried`, `fault` |
-| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | :58, :59 | framework: the held vmatprep waits, no fault |
-| `tpu: vmatprep: format 2 names nothing a word holds` | :60 | `carried`, `fault` |
-| `tpu: vmatpush: its elements are words of 32 bits, not of 16` | :61 | `carried`, `fault` |
-| `tpu: vpop: array 1, and the machine has 1 (tpu_mxu_units)` | :62 | `carried`, `fault` |
-| `tpu: vmatmul: array 2, and the machine has 2 (tpu_mxu_units)` | :69 | `carried`, `fault` |
-| `tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half` | tpuv3/functional/run.sh:67,70-71 | `carried`, `fault` |
-| `tpu: vmatpush: [4:3] 2 names a second half of the depth, which an array of lanes x lanes has not` | :68 | `carried`, `fault` |
-| `tpu: vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not` | :69 | `carried`, `fault` |
-| `tpu: msa pop: 8 elements asked, 3 computed` | tpu/functional/run.sh:165 | `fault`, idle array |
-| `tpu: msa push: its elements are words of 32 bits, not of 16` | :166 | `carried`, `fault` |
+| `tpu: vpop: 1 rows asked of the upper half, 0 computed` | tpuv6e/functional/run.sh:47 | `fault`, idle array |
+| `tpu: vmatmul: no vmatprep of its upper half came before it` | :48 | `carried`, `fault` |
+| `tpu: vmatpush: no vmatprep of its upper half came before it` | :49 | `carried`, `fault` |
+| `tpu: vmatpush: 1 rows, and the vmatprep before it held 2` | :50 | `carried`, `fault` |
+| `tpu: vmatmul: no weight was pushed before it` | :51 | `carried`, `fault` |
+| `tpu: vmatmul: no weights were latched before it, and it does not latch` | :52 | `carried`, `fault` |
+| `tpu: vmatpush: field 3 names no half of the depth: [4:3] is 1 or 2` | :53 | `carried`, `fault` |
+| `tpu: vmatpush: [4:3] 3 is the v6e's vmatpush3, which is not modelled` | :54 | `carried`, `fault` |
+| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | :55, :56 | framework: the held vmatprep waits, no fault |
+| `tpu: vmatprep: format 2 names nothing a word holds` | :57 | `carried`, `fault` |
+| `tpu: vmatpush: its elements are words of 32 bits, not of 16` | :58 | `carried`, `fault` |
+| `tpu: vpop: array 1, and the machine has 1 (tpu_mxu_units)` | :59 | `carried`, `fault` |
+| `tpu: vmatmul: array 2, and the machine has 2 (tpu_mxu_units)` | :66 | `carried`, `fault` |
+| `tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half` | tpuv3/functional/run.sh:65,68-69 | `carried`, `fault` |
+| `tpu: vmatpush: [4:3] 2 names a second half of the depth, which an array of lanes x lanes has not` | :66 | `carried`, `fault` |
+| `tpu: vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not` | :67 | `carried`, `fault` |
+| `tpu: msa pop: 8 elements asked, 3 computed` | tpu/functional/run.sh:163 | `fault`, idle array |
+| `tpu: msa push: its elements are words of 32 bits, not of 16` | :164 | `carried`, `fault` |
 | `tpuv3: machine description: tpu_mxu_queue_entries: '1' is not a queue size: a word of two rows needs 2` | tpuv3/run.sh:145-146 | `configure`, unchanged |
 | `tpuv6e: machine description: tpu_mxu_bound_to_lanes: '2' is not 0 …` | tpuv3/run.sh:92 | `configure`, unchanged |
 

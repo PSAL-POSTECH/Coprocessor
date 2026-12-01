@@ -6,8 +6,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=versions.env
 source "$HERE/versions.env"
 
-# Of Spike the installed binary is used, and riscv/coprocessor.h of its source, which the tests compare with ours.
+# Of Spike the installed binary is used, and riscv/coprocessor.h of its source; of QEMU's source target/riscv/coprocessor.h: the tests check both against ours.
 rm -rf "$SPIKE_BUILD" "$SPIKE_ROOT/.git" "$PK_ROOT" "$VERILATOR_SRC"
+HEADER="$(mktemp)"
+cp "$QEMU_ROOT/target/riscv/coprocessor.h" "$HEADER"
+rm -rf "$QEMU_ROOT"
+install -D -m 644 "$HEADER" "$QEMU_ROOT/target/riscv/coprocessor.h"
+rm -f "$HEADER"
 
 for tool in clang-check clang-repl clang-refactor clang-rename clang-scan-deps \
             clang-extdef-mapping clang-linker-wrapper clang-offload-bundler \
@@ -34,7 +39,7 @@ strip_tree() {
   done < <(find "$@" -type f -print0)
 }
 
-strip_tree "$SPIKE_PREFIX" "$TOOLCHAIN_ROOT/bin" "$TOOLCHAIN_ROOT/libexec" "$VERILATOR_PREFIX/bin"
+strip_tree "$SPIKE_PREFIX" "$QEMU_PREFIX" "$TOOLCHAIN_ROOT/bin" "$TOOLCHAIN_ROOT/libexec" "$VERILATOR_PREFIX/bin"
 strip --strip-debug "$SPIKE_PREFIX"/lib/*.a
 
 du -sh "$COPROCESSOR_ENV_ROOT"/*
