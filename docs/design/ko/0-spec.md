@@ -229,7 +229,7 @@ try { model.execute(Host(h), *i); } catch (...) { model = std::move(saved); thro
 
 - 한도는 실제로 필요합니다. Minor의 `executeIssueLimit` 기본값은 2이고 [사실] gem5 `BaseMinorCPU.py:409-410`, vcix
   명령은 MinorFU 슬롯을 쓰지 않습니다 [사실] `execute.cc:855,868`. 한도를 고정하는 테스트도 있습니다 [사실]
-  `tests/tpu/run.sh:47-51, 206-207, 217-218`.
+  `tests/tpu/run.sh:47-51, 210-211, 221-222`.
 - 유닛별 설정: Sfu, Msa, systolic은 기본값 `(2, 1)`, Misc는 `(2W, W)`, Xlu는 `(2·issue, issue)`, Mxu는
   `(2(SLOTS+units), SLOTS+units)`입니다.
 
@@ -291,15 +291,15 @@ commit될 때(squash된 것은 commit되지 않습니다) `why`를 찍고 종료
 
 | 메시지 | grep 위치 | 만드는 곳 |
 |---|---|---|
-| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | `tests/tpuv6e/functional/run.sh:58-59` | 프레임워크 `until`, fault 없음 (verify/mm) |
-| `tpu: vexp: an element of 64 bits is not supported` | `tests/tpu/functional/run.sh:156` | Sfu `fault` (verify/sm) |
+| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | `tests/tpuv6e/functional/run.sh:55-56` | 프레임워크 `until`, fault 없음 (verify/mm) |
+| `tpu: vexp: an element of 64 bits is not supported` | `tests/tpu/functional/run.sh:154` | Sfu `fault` (verify/sm) |
 | `tpu: systolic pop: 1 elements asked, 0 computed`, `… input push: no weight was pushed before it`, `… format 3 names no element of 8 bits`, `… a pop to bfloat16 is not modeled`, `… format 1 names no element of 32 bits` | `:157-161` | Systolic `fault` (verify/cs) |
 | `XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)` (exit 201) | `:162` | Xlu `fault`, exit_code 201 (verify/xlu) |
 | `tpu: xlu pop: 8 elements asked, 3 left`; `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16` | `:163-164` | Xlu `fault` (verify/xlu) |
 | `tpu: msa pop: 8 elements asked, 3 computed`; `tpu: msa push: its elements are words of 32 bits, not of 16` | `:165-166` | Msa `fault` (verify/mm) |
 | `MVIN ERROR: Scratchpad address overflow: 0xd0080000` (exit 200) | `:167` | `Dma::mvin`, `values()` 안 |
-| MXU 12개 문장 (`tpu: vpop: 1 rows asked of the upper half, 0 computed` … `tpu: vmatmul: array 2, and the machine has 2 (tpu_mxu_units)`) | `tests/tpuv6e/functional/run.sh:50-69` | Mxu `carried` → `fault` (verify/mm: stderr 22개 프로그램이 오늘 코드와 바이트 단위로 같음) |
-| lanes x lanes 4개 문장 | `tests/tpuv3/functional/run.sh:67-71` | Mxu `carried` → `fault` |
+| MXU 12개 문장 (`tpu: vpop: 1 rows asked of the upper half, 0 computed` … `tpu: vmatmul: array 2, and the machine has 2 (tpu_mxu_units)`) | `tests/tpuv6e/functional/run.sh:47-66` | Mxu `carried` → `fault` (verify/mm: stderr 22개 프로그램이 오늘 코드와 바이트 단위로 같음) |
+| lanes x lanes 4개 문장 | `tests/tpuv3/functional/run.sh:65-69` | Mxu `carried` → `fault` |
 | `'0' is not a pipeline depth: at least 1`, `'0' is not an issue width: at least 1`, `tpu_mxu_queue_entries: '1' …`, `tpu_mxu_bound_to_lanes: '2' …`, `reports: … latency: '8 cycles' …` | `tests/tpu/run.sh`, `tests/tpuv3/run.sh`, `tests/contract/run.sh` | `configure()`의 `ConfigError`, 그대로 |
 
 ### 3.6 통계와 trace
@@ -550,11 +550,11 @@ vmatmul이 앞선 명령 없이 함께 실행되어 vpop commit이 21·22가 아
 | `run.sh:52` commit vexp | 10 | **11** | t+1에 pop, L, take |
 | `run.sh:64` chain (L=10) | readers 10 / commits 10, 11 lines | **11 / 11**, 11 lines | 생산자가 t+11에 ready |
 | `run.sh:66` chain (L=4) | 4 / 4 | **5 / 5** | 같음 |
-| `run.sh:186` chain on script_systolic.py | 10 | **11** | 같음 |
+| `run.sh:190` chain on script_systolic.py | 10 | **11** | 같음 |
 | `run.sh:161` Misc "1 cycles after its issue" | 1 (8 of 10) | **1** | t+1 |
 | `run.sh:164` "issue systolic weight push: 10 cycles after the last issue" | 10 | **11** | vexp의 v4를 읽으므로 |
-| `run.sh:206-207` misc_per_cycle W=2 | at most 2, all 8 | **2, 8** | `(4, 2)` |
-| `run.sh:217-218` W=3 | 3, 3, 8 | **3, 3, 8** | `(6, 3)` |
+| `run.sh:210-211` misc_per_cycle W=2 | at most 2, all 8 | **2, 8** | `(4, 2)` |
+| `run.sh:221-222` W=3 | 3, 3, 8 | **3, 3, 8** | `(6, 3)` |
 | `ports.cc:191-203` 1000 vexp | SFU.instructions 1000 | **999** | 1000번째는 tick되지 않음 |
 | `ports.cc:227-249` misc 10 | 2/cycle ×5 | **같음** | |
 | `tests/tpuv6e/run.sh:126-128` push m8 → pop (L=10) | `issue sfu_pop: 18 cycles …, input queue 0, output queue 8` | `issue sfu_pop: 1 cycles …, 0 or 1 in flight, input queue 8, output queue 0`, pop commit **19**, push→pop ready **20** (was 19) | pop이 머리에서 기다림 |
@@ -581,8 +581,8 @@ vmatmul이 앞선 명령 없이 함께 실행되어 vpop commit이 21·22가 아
 
 | test | old | new | why |
 |---|---|---|---|
-| `tests/rtl/run.sh:62-66` rtl_stall | 6, 70, 79, 82, 85, 94, 158 | **같음 (run), 7 PASS** | |
-| `tests/rtl/run.sh:40-60` values | same, differs, same | **same, differs, same** (가짜 Spike 바이트 동일) | |
+| `tests/rtl/run.sh:67-71` rtl_stall | 6, 70, 79, 82, 85, 94, 158 | **같음 (run), 7 PASS** | |
+| `tests/rtl/run.sh:42-66` values | same, differs, same | **same, differs, same** (가짜 Spike 바이트 동일) | |
 | `tests/tpu/run.sh:73-77` systolic_full pop | `pop: 11 cycles …, input queue 0, output queue 4`; lines 3 | `pop: 1 cycles …, 0 in flight, input queue 4, output queue 0`, commit **12**; **lines 2** | pop이 머리에서 기다림 |
 | `run.sh:79-88` systolic_stream | 10 of 11 | **6 of 11** (옛 문장 기준). 새 줄: input queue 0, 2..7 (`1 cycles…0 in flight`), `1 cycles…1 in flight, input queue 6, output queue 0`, `2 cycles…1 in flight, input queue 6, output queue 1/3` | 앞 push의 행이 머리에서 옮겨진 뒤 큐를 셉니다 |
 | `run.sh:90-95` output full | 3 of 11 | **2 of 11** (세 번째 줄은 `weight push: 1 cycles … input queue 1, output queue 4`) | |
@@ -662,7 +662,7 @@ vmatmul이 앞선 명령 없이 함께 실행되어 vpop commit이 21·22가 아
 | 2 | `include/vcix_cp.hpp` | `vcix_cp.hpp.design`으로 교체 | `verify/probe2`와 `verify/eng/check`를 `tests/contract`에 옮깁니다(trap 1회, vector 거절, 처리량 표, 컴포넌트별 멈춤, interval 거절). |
 | 3 | `examples/tpu/machine.hpp` | trace 변경 (§3.6) | 빌드 |
 | 4 | `examples/tpu/{sfu,misc,dma}.hpp` | 새 파일 | `tests/tpu/functional`의 sfu/dma 부분, `tpu_ports`의 SFU/MISC |
-| 5 | `examples/tpu/{systolic,msa}.hpp` | 새 파일 | `rtl_stall`, `tests/rtl/run.sh:40-60` values, functional systolic/msa |
+| 5 | `examples/tpu/{systolic,msa}.hpp` | 새 파일 | `rtl_stall`, `tests/rtl/run.sh:42-66` values, functional systolic/msa |
 | 6 | `examples/tpu/xlu.hpp` | 새 파일 | functional xlu (값 표, exit 201/1/1) |
 | 7 | `examples/tpu/mxu.hpp` | 새 파일 (`tpu.cc`, `tpuv3.cc`, `tpuv6e.cc`는 그대로 [사실] `cmp`) | tpuv3/tpuv6e functional |
 | 8 | `tests/tpu/ports.cc`, `tests/tpuv3/ports.cc`, `tests/tpuv6e/ports.cc` | `ready()` poll, 블록 단위 목록, 드라이버가 프로그램 순서로 제시 | 각 ports 테스트 |

@@ -1,7 +1,7 @@
 # The vector code of this directory's programs, at run.sh's KERNEL_BASE, where Spike runs a vector instruction in every
 # lane. Every function: a0 = source in lane 0's scratchpad, a1 = destination, a2 = elements asked; returns those done.
     .option norvc
-    .section .kernel, "ax"
+    .section pytorchsim_compute_kernel, "ax"
 
 # vd = f(vs2): sf.vc.v.iv \p, vd, vs2, \simm on a group of eight registers.
 .macro special name, sew, p, simm
@@ -302,3 +302,8 @@ k_unpack:
     cross_fold k_cross_fold_max_16, 0, 16, m4
     cross_fold k_cross_fold_min_16, 2, 16, m4
     cross_fold k_cross_fold_sum_16, 1, 16, m4
+
+    .section .rodata
+    .p2align 3
+    .quad __start_pytorchsim_compute_kernel
+    .quad __stop_pytorchsim_compute_kernel

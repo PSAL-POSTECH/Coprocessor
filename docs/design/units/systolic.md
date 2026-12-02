@@ -121,7 +121,7 @@ The component has two modes, selected by `tpu_systolic_command_queue`. Both are 
   - the framework's `vcix_cp: systolic input push waits, and nothing in its unit moves any more…` when the queues are
     full.
 
-  These are `tests/tpu/functional/run.sh:157-161`. They are `fault(insn, why, exit_code = 1)`s at the head (`wrong()`,
+  These are `tests/tpu/functional/run.sh:155-159`. They are `fault(insn, why, exit_code = 1)`s at the head (`wrong()`,
   in the old order, and the pop's rows check in `work()`); `valid()` keeps only the RTL mode's skid rule (flow control
   only). The full-queue case has no fault, so the framework's generic message stays.
 - **Spike motion.** Every wait is a pipeline aging, a queue push or pop, or a port utilize. So no rule-of-ENGINE §5
@@ -151,8 +151,8 @@ vcix.SYSTOLIC.rows_in_flight         84   # 12 rows x 7 stages
 
 | test | old | new | why |
 |---|---|---|---|
-| `tests/rtl/run.sh:62-66` rtl_stall, ready cycles | 6, 70, 79, 82, 85, 94, 158 | **6, 70, 79, 82, 85, 94, 158 (run)**, 7 PASS | the RTL keys path is the RTL plus the wrapper, and no bubble freeze occurs in that program (see R2) |
-| `tests/rtl/run.sh:40-60` values vs rtl_systolic / nowait | same, differs, same | **same, differs, same (derived; fakespike byte-equal run)** | golden snapshots weights; RTL mode lands beats at the edge |
+| `tests/rtl/run.sh:67-71` rtl_stall, ready cycles | 6, 70, 79, 82, 85, 94, 158 | **6, 70, 79, 82, 85, 94, 158 (run)**, 7 PASS | the RTL keys path is the RTL plus the wrapper, and no bubble freeze occurs in that program (see R2) |
+| `tests/rtl/run.sh:42-66` values vs rtl_systolic / nowait | same, differs, same | **same, differs, same (derived; fakespike byte-equal run)** | golden snapshots weights; RTL mode lands beats at the edge |
 | `tests/tpu/functional` systolic sha and refusals `:157-161` | match | **match (derived; fakespike run)** | values code unchanged; refusals via `fault()` at the head |
 | `tests/tpu/run.sh:73-77` systolic_full: pop delay | `pop: 11 cycles after the last issue, 0 in flight, input queue 0, output queue 4`; lines 3 | **`pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0`, then `commit systolic pop: 12 cycles after its issue` (derived, driver run)**; lines 2 | a pop is accepted into `insns()` and waits at its head (decision 3); rows enter one cycle later (head at t+1) |
 | `tests/tpu/run.sh:79-88` systolic_stream | iq 0, iq 1..6, then `2 cycles…0 in flight, input queue 6, output queue 1/3/5`; 10 of 11 | **iq 0; iq 2..7 (`1 cycles…0 in flight`); `1 cycles…1 in flight, input queue 6, output queue 0`; `2 cycles…1 in flight, input queue 6, output queue 1`; `…output queue 3`** (derived, driver run); the old list matches 6 of 11, the new list 10 of 11 | the queue counts are read after the head moved the previous push's rows; a waiting push is in flight |

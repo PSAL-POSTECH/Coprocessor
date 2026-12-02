@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A model that accepts while others are in flight: gem5 commits each its latency after its issue. Usage: tests/pipeline/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# A model that accepts while others are in flight: gem5 commits each its latency after its issue. Usage: tests/pipeline/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"

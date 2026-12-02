@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The tpu example: its timing on gem5, then what it computes on Spike (functional/run.sh). Usage: tests/tpu/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# The tpu example: its timing on gem5, then what it computes on Spike and on QEMU (functional/run.sh). Usage: tests/tpu/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"
@@ -178,11 +178,15 @@ why=$(grep -Fc "tpu: machine description: tpu_sfu_latency_cycles: '0' is not a p
   "$BUILD/tpu-latency-0.gem5.log")
 report "exit ${rc[latency-0]}, reason given $why" "exit 1, reason given 1" "gem5 stops on tpu_sfu_latency_cycles: 0"
 
-spike_run "$BUILD/libtpu.so" "" "$BUILD/tpu-sfu" > "$BUILD/tpu-sfu.spike.log" 2>&1
-report "exit $?" "exit 0" "spike runs sfu.S to the program's exit"
+for sim in spike qemu; do
+  ${sim}_run "$BUILD/libtpu.so" "$HERE/functional/machine.yml" "$BUILD/tpu-sfu" > "$BUILD/tpu-sfu.$sim.log" 2>&1
+  report "exit $?" "exit 0" "$sim runs sfu.S to the program's exit"
+done
 
-echo "-- what it computes"
-"$HERE/functional/run.sh" "$BUILD" "$SPIKE" "$PK" || failed=1
+for sim in spike qemu; do
+  echo "-- what it computes, on $sim"
+  SIM=$sim QEMU=$QEMU "$HERE/functional/run.sh" "$BUILD" "$SPIKE" "$PK" || failed=1
+done
 
 echo "-- the machine PyTorchSim measures on (examples/tpu/gem5)"
 timeout 300 "$GEM5" -d "$BUILD/m5out-tpu-machine" "$REPO/examples/tpu/gem5/script_systolic.py" -c "$BUILD/tpu-sfu" \

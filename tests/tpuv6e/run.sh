@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The tpuv6e example: its timing on gem5, then what it computes on Spike (functional/run.sh). Usage: tests/tpuv6e/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# The tpuv6e example: its timing on gem5, then what it computes on Spike and on QEMU (functional/run.sh). Usage: tests/tpuv6e/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"
@@ -181,7 +181,9 @@ report "$(window loads 2 system.cpu.numCycles) and $(window loads 4 system.cpu.n
 report "busy $(window valu 1 system.cpu.units.Vpu.admitted) of $(window valu 1 system.cpu.numCycles) cycles" "busy 16 of 34 cycles" \
   "valu.S's 64 independent vfadds and vfmuls keep the VALUs busy 16 cycles: 4 a cycle, whatever the mix"
 
-echo "-- what it computes"
-"$HERE/functional/run.sh" "$BUILD" "$SPIKE" "$PK" || failed=1
+for sim in spike qemu; do
+  echo "-- what it computes, on $sim"
+  SIM=$sim QEMU=$QEMU "$HERE/functional/run.sh" "$BUILD" "$SPIKE" "$PK" || failed=1
+done
 
 exit $failed

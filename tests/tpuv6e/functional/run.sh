@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# The tpuv6e example's matrix unit on Spike, against a formula, and what it refuses; on tests/tpu/functional's machine
-# (also with tpu_mxu_units: 2) and common.h. Called by tests/tpuv6e/run.sh.
-# Usage: tests/tpuv6e/functional/run.sh <build-dir> <spike> <pk>
+# The tpuv6e example's matrix unit on Spike or QEMU, against a formula, and what it refuses; on tests/tpu/functional's machine
+# (also with tpu_mxu_units: 2) and common.h. Called by tests/tpuv6e/run.sh, once for each simulator.
+# Usage: [SIM=spike|qemu] [QEMU=<qemu-riscv64>] tests/tpuv6e/functional/run.sh <build-dir> <spike> <pk>
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=../../../setup/versions.env
-source "$HERE/../../../setup/versions.env"
 [ $# -ge 3 ] || { sed -n '2,4p' "${BASH_SOURCE[0]}" >&2; exit 2; }
-BUILD=$(cd "$1" && pwd) || exit 2
-SPIKE=$2 PK=$3
+source "$HERE/../../../scripts/sim.sh" "$1" "$2" "$3"
+SIM=${SIM:-spike}
 MODEL="$BUILD/libtpuv6e.so"
-OUT="$BUILD/tpuv6e-functional"
+OUT="$BUILD/tpuv6e-functional-$SIM"
 MACHINE="$HERE/../../tpu/functional"
-for needed in "$MODEL" "$SPIKE" "$PK" "$MACHINE/machine.yml" "$MACHINE/common.h"; do
+for needed in "$MODEL" "$MACHINE/machine.yml" "$MACHINE/common.h"; do
   [ -e "$needed" ] || { echo "$needed: not found" >&2; exit 2; }
 done
-[ -d "$TOOLCHAIN_ROOT/bin" ] && PATH="$TOOLCHAIN_ROOT/bin:$PATH"
 failed=0
 rm -rf "$OUT" && mkdir -p "$OUT" || exit 2
 
@@ -24,14 +21,14 @@ KERNEL_BASE=0x2000000
 KERNEL_RANGE=2000000:2100000
 
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$HERE/kernels.S" -o "$OUT/kernels.o" || { echo "FAIL  kernels.S does not build"; exit 2; }
-riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=.kernel=$KERNEL_BASE \
+riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
   -I "$MACHINE" "$HERE/mxu.c" "$OUT/kernels.o" -o "$OUT/mxu" || { echo "FAIL  mxu.c does not build"; exit 2; }
 
 # on_model <name> -- <program> [arguments]: standard output to $OUT/<name>.out, on $MACHINE_YML if set.
 on_model() {
   local name=$1; shift 2
-  timeout 900 "$SPIKE" --extlib="$MODEL" --isa=rv64gcv_zfh_xcoprocessor --machine-config="${MACHINE_YML:-$MACHINE/machine.yml}" \
-    --kernel-addr=$KERNEL_RANGE "$PK" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
+  sim_command "$SIM" "$MODEL" "${MACHINE_YML:-$MACHINE/machine.yml}" --kernel-addr=$KERNEL_RANGE || return
+  timeout 900 "${SIM_COMMAND[@]}" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
 }
 
 echo "-- the matrix unit, checked against a formula"

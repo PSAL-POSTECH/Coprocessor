@@ -722,7 +722,7 @@ grep -E 'committedInstType::(SimdMisc|SimdFloatReduceAdd) ' m5-red/stats.txt | h
 ## Tests
 
 ```
-tests/tpuv3/run.sh [build-dir [spike [pk [gem5.opt]]]]
+tests/tpuv3/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 ```
 
 Each check prints `PASS` or `FAIL`, its text and the values it read. Which
