@@ -23,6 +23,9 @@ vcix_cp_add_model(tpuv3 examples/tpuv3/tpuv3.cc)
 # examples/tpuv6e and examples/tpuv3 are the tpu example's units, its matrix unit among them, as tpu/<unit>.hpp.
 target_include_directories(tpuv6e PRIVATE examples)
 target_include_directories(tpuv3 PRIVATE examples)
+# The matrix unit's sums are a product rounded, then a sum rounded, as the Spike they came from did them: never a fused multiply-add.
+target_compile_options(tpuv6e PRIVATE -ffp-contract=off)
+target_compile_options(tpuv3 PRIVATE -ffp-contract=off)
 vcix_cp_add_model(pipelined tests/pipeline/pipelined.cc)
 
 # examples/rtl: models that are one Verilated unit each, built when Verilator is found (VERILATOR_ROOT, or verilator on
