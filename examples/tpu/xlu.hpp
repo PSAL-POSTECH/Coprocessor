@@ -106,6 +106,8 @@ class Xlu : public Component {
     stages_.configure(latency, 1), moves_.configure(move_latency, 1), line_.configure(1, 1);
     lanes_ = lanes, width_ = width;
   }
+  // Registers and its own state only: no memory of the host's, so no Spike trap.
+  bool may_trap(const Insn &) const override { return false; }
   void reset() override {
     box_ = {}, pop_ = {}, pattern_.clear();
     pattern_width_ = left_ = staged_ = 0, keep_ = false;
