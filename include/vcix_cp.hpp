@@ -192,6 +192,11 @@ class Component {
     if (functional_model()) f(host());
   }
 
+ public:
+  // Whether Spike's execute of the instruction can trap: when it reads or writes memory through host(). Default yes.
+  virtual bool may_trap(const Insn &) const { return true; }
+ protected:
+
  private:
   friend class Block;
   friend class Counter;
@@ -345,6 +350,10 @@ class Coprocessor : public Model {
     enter(c, executing_);
     until(c, [&] { return Coprocessor::ready(executing_.id, now_); });
     Coprocessor::commit(insn, executing_.id, now_);
+  }
+  bool may_trap(const vcix_insn &insn) const override {
+    const Component *c = owner(insn);
+    return !c || c->may_trap(Insn{insn});
   }
   void reset() override {
     each([](Component &c) {

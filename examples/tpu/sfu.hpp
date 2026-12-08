@@ -20,7 +20,11 @@ class Sfu : public Component {
   using Cycle = cp::Cycle;
   using Host = cp::Host;
   using Insn = cp::Insn;
-  using Register = std::vector<std::vector<float>>;
+  // One register's results: `count` elements a lane, lane by lane at [lane * stride + k], in one allocation.
+  struct Register {
+    uint32_t count = 0, stride = 0;
+    std::vector<float> values;
+  };
   // One register in the EUP: of a special function (j of its group), or one sfu_push queued.
   struct Row {
     Insn insn;
@@ -57,6 +61,8 @@ class Sfu : public Component {
     eup_input_.configure(entries);
     eup_output_.configure(entries);
   }
+  // Registers and its own state only: no memory of the host's, so no Spike trap.
+  bool may_trap(const Insn &) const override { return false; }
   void reset() override { moved_ = 0; }
   // The EUP's finished register leaves (a special function's last completes it); a queued push register enters, else
   // the head's next register; then the head instruction.
@@ -128,17 +134,23 @@ class Sfu : public Component {
   // sfu_push's register j of vs2's group: f(x) of its elements per lane, f = PUSHED[the field at 11:7].
   static Register pushed(const Host &host, const Insn &in, uint32_t j) {
     const uint32_t per = host.vlen_bits() / 32, from = j * per, to = std::min(in.vl, from + per);
-    Register out(host.lanes());
-    for (uint32_t lane = 0; lane < host.lanes(); lane++)
-      for (uint32_t i = from; i < to; i++) out[lane].push_back(PUSHED[cp::rd(in)](get<float>(host, lane, cp::rs2(in), i)));
+    Register out;
+    out.count = to > from ? to - from : 0, out.stride = per;
+    out.values.resize(size_t{host.lanes()} * per);
+    float (*const f)(float) = PUSHED[cp::rd(in)];
+    for (uint32_t lane = 0; lane < host.lanes(); lane++) {
+      float *dst = out.values.data() + size_t{lane} * per;
+      for (uint32_t i = 0; i < out.count; i++) dst[i] = f(get<float>(host, lane, cp::rs2(in), from + i));
+    }
     return out;
   }
   // sfu_pop's register j of vd's group, up to vl.
   static void popped(const Host &host, const Insn &in, uint32_t j, const Register &got) {
     const uint32_t per = host.vlen_bits() / 32, from = j * per;
-    for (uint32_t lane = 0; lane < host.lanes() && lane < got.size(); lane++)
-      for (uint32_t k = 0; k < got[lane].size() && from + k < in.vl; k++)
-        put<float>(host, lane, cp::rd(in), from + k, got[lane][k]);
+    if (!got.count) return;
+    for (uint32_t lane = 0; lane < host.lanes(); lane++)
+      for (uint32_t k = 0; k < got.count && from + k < in.vl; k++)
+        put<float>(host, lane, cp::rd(in), from + k, got.values[size_t{lane} * got.stride + k]);
   }
   // Function f of the seven, element by element, on elements of 16, 32 or (vlog, vatan) 64 bits.
   static void special_function(const Host &host, const Insn &in) {

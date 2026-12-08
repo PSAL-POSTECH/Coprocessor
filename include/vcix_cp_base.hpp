@@ -135,6 +135,10 @@ class Model {
   virtual void configure(const Config &) {}
 
   virtual void execute(const Host &host, const vcix_insn &insn) = 0;
+  // Whether execute of this instruction can end in a Spike trap (a memory access of the host's that faults). Only then
+  // is the model copied before it, to be put back if it traps; an instruction that touches no memory of the host's
+  // cannot trap, and runs on the model itself.
+  virtual bool may_trap(const vcix_insn &) const { return true; }
 
   // In a cycle: tick, then ready, then commit, then can_accept and issue. A squashed instruction was never issued.
   virtual bool can_accept(const vcix_insn &insn, Cycle now) const = 0;
@@ -329,6 +333,7 @@ __attribute__((visibility("hidden"))) const vcix_model *export_model() {
       [](void *s) { delete static_cast<Instance<M> *>(s); },
       [](void *s, const vcix_host *h, const vcix_insn *i) {
         M &model = static_cast<Instance<M> *>(s)->model;
+        if (!model.may_trap(*i)) return model.execute(Host(h), *i);
         M saved = model;
         try {
           model.execute(Host(h), *i);
