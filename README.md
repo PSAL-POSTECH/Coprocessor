@@ -43,10 +43,9 @@ Nothing keeps the two descriptions in step.
 5. [The machine description](#the-machine-description)
 6. [Build with hidden visibility](#build-with-hidden-visibility)
 7. [The cp engine: a unit as a component](#the-cp-engine-a-unit-as-a-component)
-8. [A unit that is RTL](#a-unit-that-is-rtl)
-9. [What you do not implement, and what you configure](#what-you-do-not-implement-and-what-you-configure)
-10. [Constraints and non-goals](#constraints-and-non-goals)
-11. [Layout](#layout), [Environment](#environment), [Build and run](#build-and-run), [Status](#status)
+8. [What you do not implement, and what you configure](#what-you-do-not-implement-and-what-you-configure)
+9. [Constraints and non-goals](#constraints-and-non-goals)
+10. [Layout](#layout), [Environment](#environment), [Build and run](#build-and-run), [Status](#status)
 
 ## One instruction, bit by bit
 
@@ -1072,15 +1071,6 @@ gem5_run build/m5-pp build/libtpu.so build/tpu-trace.yml build/push_pop --max-ti
 
 </details>
 
-## A unit that is RTL
-
-A unit that exists as RTL needs no component. `examples/rtl/rtl_model.hpp` wraps one
-Verilated module with standard ports (command, in and out beats, `busy`), and
-the model is a table of the encodings it owns. gem5 clocks the module once a
-cycle for the timing. Spike clocks it only while an instruction needs it, for
-the values. See
-[`examples/rtl/README.md`](examples/rtl/README.md).
-
 ## What you do not implement, and what you configure
 
 You do not write:
@@ -1194,9 +1184,6 @@ examples/tpuv6e/gem5/     its machine: the tpu machine with the v6e's VALUs and
 examples/tpuv3/           libtpuv3.so: the same units, with the matrix unit in the v3's shape
 examples/tpuv3/gem5/      its machine: the tpu machine with the v3's VALUs, scratchpad
                           slots and 940 MHz
-examples/rtl/             models whose unit is Verilated RTL behind one wrapper: a systolic
-                          array checked against the tpu example's; built when Verilator
-                          is found
 examples/gem5_se.py       the gem5 fixture the example and the tests run on
 examples/machine_description.py
                           how a gem5 config script reads the machine description
@@ -1213,7 +1200,6 @@ tests/tpuv6e/             the tpuv6e example's timing on gem5; functional/: its 
                           unit's values on Spike and QEMU, against a formula
 tests/tpuv3/              the same, of the tpuv3 example
 tests/stats/              the tpu model's counters in gem5's dumps
-tests/rtl/                the examples/rtl models on Spike and QEMU; skipped when not built
 setup/                    the pinned environment: versions.env, the scripts that build it,
                           and the image
 scripts/                  build this repository (build.sh); how each simulator is started
@@ -1226,9 +1212,9 @@ scripts/                  build this repository (build.sh); how each simulator i
 ## Environment
 
 Building and running needs a RISC-V toolchain, the proxy kernel, Spike, the
-gem5 branch and, for the RTL models of `examples/rtl`, Verilator.
-`setup/versions.env` pins all of them (repository and commit for Spike, pk and
-Verilator; the gem5 release and the Python it embeds) and is the only place a
+gem5 branch.
+`setup/versions.env` pins all of them (repository and commit for Spike and pk;
+the gem5 release and the Python it embeds) and is the only place a
 version is written. gem5 is not built here: a `vcix-v*` tag in
 `PSAL-POSTECH/gem5` publishes `gem5.opt`, built for the packages
 `setup/system.sh` installs, and the setup downloads it. There are two ways to
@@ -1244,14 +1230,14 @@ docker run --rm -it -v "$PWD":/work -w /work "$(setup/image.sh ref)" bash
 
 `setup/image.sh build` builds the same image locally. It holds the toolchain,
 pk, Spike (the binary, and its source for the copy of the header the tests
-compare), the gem5 binary and Verilator, but nothing of this repository: a
+compare), the gem5 binary, but nothing of this repository: a
 checkout is built inside it.
 
 **The scripts**, on Ubuntu 22.04:
 
 ```
 sudo setup/system.sh       # system packages
-setup/setup.sh -j 16       # toolchain, pk, spike, gem5, verilator, then this repository
+setup/setup.sh -j 16       # toolchain, pk, spike, gem5, then this repository
 ```
 
 Everything lands under `/opt/coprocessor-env`. Set `COPROCESSOR_ENV_ROOT` to put it
@@ -1279,10 +1265,7 @@ ninja -C build
 ```
 
 It needs no simulator tree: it builds the models, `timing_probe` and the test
-programs that run with no simulator. With Verilator on `PATH` (or
-`VERILATOR_ROOT` set) it also builds the RTL models of `examples/rtl`; without
-it they are skipped, and so is `tests/rtl`. `scripts/build.sh` puts the
-Verilator of `setup/versions.env` on `PATH` when it is installed there.
+programs that run with no simulator.
 
 `source scripts/sim.sh` in bash gives the functions the run scripts use:
 `rv_program <source.S> <elf>` assembles and links a test program,

@@ -1,6 +1,6 @@
 // The tpu model's systolic array: rows enter an input queue, cross 2 x lanes - 1 stages, the PEs of one anti-diagonal
 // a stage, and wait in an output queue, a row a cycle in. Default keys: the golden timing (the head instruction moves
-// whole), a row meeting the weights pushed before it; tpu_systolic_command_queue and the keys after it make it systolic.sv's.
+// whole), a row meeting the weights pushed before it; tpu_systolic_command_queue and the keys after it make it a command-queued array.
 #ifndef TPU_SYSTOLIC_HPP
 #define TPU_SYSTOLIC_HPP
 
@@ -86,12 +86,12 @@ class Systolic : public Component {
     weighted_ = false;
     done_ = 0;
   }
-  // Behind a command queue, one pending instruction at a time with a command slot free, as rtl_model.hpp's can_accept.
+  // Behind a command queue, one pending instruction at a time with a command slot free.
   bool valid(const Insn &) const override {
     return whole_ || (!insns().size() && commands_.size() < commands_.capacity());
   }
   // Weights taken last cycle reach the PEs; the head instruction works (a wrong one faults as it reaches the head),
-  // the pending one enters the command queue; then systolic.sv's array: while the output queue had room as the cycle
+  // the pending one enters the command queue; then the array: while the output queue had room as the cycle
   // began, a finished row leaves (summed) and a row enters; the array advances unless its finished head waits.
   void cycle() override {
     values([&](const Host &) { land(); });
@@ -149,7 +149,7 @@ class Systolic : public Component {
   }
   // An instruction leaving insns(): a weight push of a beat or more lets input pushes in.
   void weigh(const Insn &insn) { weighted_ = weighted_ || (is(WEIGHT_PUSH, insn) && insn.vl); }
-  // Into the command queue as systolic.sv's cmd port takes it; with vl 0 it is ready at once and never enters.
+  // Into the command queue as the array's command port takes it; with vl 0 it is ready at once and never enters.
   void enter(const Insn &insn) {
     weigh(insn);
     if (!insn.vl) complete(insn);
@@ -224,7 +224,7 @@ class Systolic : public Component {
     return row;
   }
   // Beat i of a weight push, element i of every lane; it shifts into the lanes' weights in the next cycle, after the
-  // array's advance in this one, as systolic.sv's weight registers do at the clock edge.
+  // array's advance in this one.
   static std::vector<float> beat(const Host &host, const Insn &insn, uint64_t i) {
     std::vector<float> weights(host.lanes());
     for (uint32_t lane = 0; lane < host.lanes(); lane++) weights[lane] = element(host, insn, lane, static_cast<uint32_t>(i));

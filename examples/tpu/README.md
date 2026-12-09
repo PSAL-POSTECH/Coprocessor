@@ -569,8 +569,7 @@ Two mistakes a program can make, and what happens:
 <details><summary>Reproduce</summary>
 
 The Spike message is the `pop` case of `tests/tpu/functional/refused.c`
-(`tests/tpu/functional/run.sh`). The stuck push is shown in
-[examples/rtl: the limits](../rtl/README.md#the-limits).
+(`tests/tpu/functional/run.sh`).
 </details>
 
 ### Which weights a row meets
@@ -582,8 +581,8 @@ register when it is pushed ([systolic.hpp:220-225](systolic.hpp#L220-L225),
 `row.weights`, [203](systolic.hpp#L203)). A later weight push travels down
 the array behind the rows already in it.
 
-With `tpu_systolic_command_queue: N` the unit is `examples/rtl/systolic/systolic.sv`
-behind its wrapper: an instruction is accepted only while none is pending and
+With `tpu_systolic_command_queue: N` the unit has a command queue: an
+instruction is accepted only while none is pending and
 a command slot is free (`valid`, [systolic.hpp:90-92](systolic.hpp#L90-L92)),
 enters an in-order queue of N the cycle after (`enter`,
 [153-157](systolic.hpp#L153-L157)), and the head of that queue works one
@@ -1064,8 +1063,7 @@ Systolic and Msa
 - `tpu_systolic_queue_entries` (256): the input queue and the output queue of
   each array; at least 1.
 - `tpu_systolic_command_queue` (0): 0, the head of `insns()` moves the whole
-  instruction. N, a command queue of N worked one command a cycle, as
-  `examples/rtl/systolic/systolic.sv`.
+  instruction. N, a command queue of N worked one command a cycle.
 - `tpu_systolic_in_rows_per_cycle` (no limit): rows a cycle of a push at the
   command queue's head; needs the queue.
 - `tpu_systolic_pop_rows_per_cycle` (`tpu_systolic_queue_entries`): rows a
