@@ -3,22 +3,22 @@
 #include <cstdio>
 #include <deque>
 
-#include "vcix_cp_base.hpp"
+#include "../contract/plain_model.hpp"
 
 namespace {
 
 using namespace cp;
-using Insn = vcix_insn;
+using Insn = cp_insn;
 
 constexpr size_t DEPTH = 4;
 constexpr Cycle LATENCY = 10;
 
-class Pipelined : public Model {
+class Pipelined : public cp_test::PlainModel {
  public:
   const char *name() const override { return "pipelined"; }
-  std::vector<Encoding> owns() const override { return {{0x0600405B, 0xFE00707F, "piped"}}; }
+  std::vector<Encoding> encodings() const override { return {{0x0600405B, 0xFE00707F, "piped"}}; }
 
-  void execute(const Host &, const Insn &) override {}
+  void execute(const ExecContext &, const Insn &) override {}
   bool can_accept(const Insn &, Cycle) const override { return issued_.size() < DEPTH; }
   Cycle issue(const Insn &, Id, Cycle now) override {
     issued_.push_back(now);
@@ -38,4 +38,4 @@ class Pipelined : public Model {
 
 }  // namespace
 
-VCIX_CP_REGISTER(Pipelined)
+CP_REGISTER_MODEL(Pipelined)

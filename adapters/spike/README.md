@@ -34,8 +34,8 @@ sequenceDiagram
     P->>S: custom-1 / custom-2 instruction
     S->>X: dispatch (the model listed this encoding)
     X->>X: custom-2: VS on, vtype valid, FS on if it reads f[rs1]
-    X->>M: execute(instance, host, {bits, vl, SEW, LMUL})
-    M->>X: host.xreg / vreg / csr / mem_read / mem_write
+    X->>M: execute(instance, ctx, {bits, vl, SEW, LMUL})
+    M->>X: ctx.read_xreg / vreg / read_csr / read_mem / write_mem
     X->>S: vstart = 0, pc + 4
 ```
 
@@ -88,29 +88,29 @@ spike_run build/libprint_args.so examples/print_args/machine.yml build/vcix
 
 `--extlib` opens the library with `dlopen(RTLD_NOW | RTLD_GLOBAL)`
 (`spike_main/spike.cc:451`). The extension `coprocessor` is built into Spike and
-named in the ISA string. It finds `coprocessor_model` with
+named in the ISA string. It finds `cp_get_descriptor` with
 `dlsym(RTLD_DEFAULT, ...)` (`riscv/coprocessor_extension.cc:45-77`). The run
 ends, with the library's path and the reason, when:
 
 - no model is loaded;
-- the library hands over no table, or a table of another ABI version;
-- the table has no name, or leaves `create`, `destroy` or `execute` NULL;
+- the library hands over no descriptor, or a descriptor of another ABI version;
+- the descriptor has no name, or leaves `create`, `destroy` or `execute` NULL;
 - an encoding has no name, or is not within custom-1 (`0x2B`) or custom-2
   (`0x5B`).
 
-The timing members of the table are not looked at. Three of these, run on
+The timing members of the descriptor are not looked at. Three of these, run on
 `tests/contract/unowned.S`:
 
 ```
 $ spike --isa=rv64gcv_zfh_xcoprocessor ... pk unowned                       (no --extlib)
 coprocessor: no accelerator model is loaded; give its library with --extlib=<model.so>
-$ spike --extlib=build/libnull_table.so ...
-coprocessor: .../libnull_table.so: coprocessor_model() returned no table
+$ spike --extlib=build/libnull_descriptor.so ...
+coprocessor: .../libnull_descriptor.so: cp_get_descriptor() returned no descriptor
 $ spike --extlib=build/libother_abi.so ...
-coprocessor: .../libother_abi.so has ABI 14, Spike has 13
+coprocessor: .../libother_abi.so has ABI 15, Spike has 14
 ```
 
-Each exits with 1. `tests/contract/run.sh` ("model table and instances")
+Each exits with 1. `tests/contract/run.sh` ("model descriptor and instances")
 asserts the second and the third.
 
 **Symbols.** Spike exports its own symbols, so a model's *visible*
@@ -124,7 +124,7 @@ shows `reports`' own `f16_to_f32` losing to Spike's.
 source scripts/sim.sh
 rv_program tests/contract/unowned.S build/unowned
 $SPIKE --isa=rv64gcv_zfh_xcoprocessor --varch=vlen:256,elen:64 $PK build/unowned
-for m in null_table other_abi; do spike_run build/lib$m.so "" build/unowned; echo "exit $?"; done
+for m in null_descriptor other_abi; do spike_run build/lib$m.so "" build/unowned; echo "exit $?"; done
 ```
 
 </details>
@@ -150,7 +150,7 @@ There is one extension per hart, and one model instance per extension
 (`coprocessor_extension.cc:139-199`). The instance is made from the machine
 description the first time the hart needs it. A hart reset resets every
 custom extension (`riscv/processor.cc:696-697`); the extension's `reset` makes
-the instance if there is none yet, then calls the model's `reset` if the table
+the instance if there is none yet, then calls the model's `reset` if the descriptor
 has one (`coprocessor_extension.cc:148-153`).
 
 A description the model refuses ends the run, with exit 1, the model's name
@@ -171,16 +171,16 @@ and LMUL, and a host (`coprocessor_extension.cc:95-135`). The host:
 - reaches a vector register **of one lane**.
 
 This Spike's vector unit has lanes. Each lane has its own copy of all 32
-vector registers. `host.vreg(lane, reg)` is the `VLEN/8` bytes of `reg` in that
+vector registers. `ctx.vreg(lane, reg)` is the `VLEN/8` bytes of `reg` in that
 lane. With `vpu_num_lanes: 4` and `vpu_vector_length_bits: 256`:
 
 ```
              v0        v1        v2      ...   v31
-lane 0   [32 bytes][32 bytes][32 bytes]  ... [32 bytes]   <- host.vreg(0, 2) = v2 of lane 0
+lane 0   [32 bytes][32 bytes][32 bytes]  ... [32 bytes]   <- ctx.vreg(0, 2) = v2 of lane 0
 lane 1   [32 bytes][32 bytes][32 bytes]  ... [32 bytes]
 lane 2   [32 bytes][32 bytes][32 bytes]  ... [32 bytes]
-lane 3   [32 bytes][32 bytes][32 bytes]  ... [32 bytes]   <- host.vreg(3, 2) = v2 of lane 3
-host.lanes() = 4, host.vlen_bits() = 256
+lane 3   [32 bytes][32 bytes][32 bytes]  ... [32 bytes]   <- ctx.vreg(3, 2) = v2 of lane 3
+ctx.num_lanes() = 4, ctx.vlen_bits() = 256
 ```
 
 Outside a compute-kernel range (see [the scratchpad](#6-the-scratchpad-and---kernel-addr))
@@ -195,7 +195,7 @@ Rules the adapter keeps:
 Two contract tests show the processor state a model sees and leaves:
 
 - `tests/contract/frm.S` sets `frm` to 2; the `reports` model reads it with
-  `host.csr(0x002)` and prints `[host] frm 2`.
+  `ctx.read_csr(0x002)` and prints `[host] frm 2`.
 - `tests/contract/vstart.S` sets `vstart` to 3 before an owned instruction and
   returns `vstart` read right after it as its exit code. The run exits 0.
 
@@ -291,7 +291,7 @@ lane 3: 0 0 0 0 0 0 0 0                    lane 3: 600 602 604 606 608 610 612 6
 
 The same `vle32.v` / `vadd.vv` / `vse32.v` ran in four lanes, each on its own
 slice. A model called from inside such a kernel reads each lane's registers
-with `host.vreg(lane, reg)`. `tests/tpu/functional/run.sh` runs the tpu
+with `ctx.vreg(lane, reg)`. `tests/tpu/functional/run.sh` runs the tpu
 programs this way.
 
 <details><summary>Reproduce</summary>
@@ -350,8 +350,8 @@ spike_run build/libprint_args.so examples/print_args/machine.yml build/lanes --k
 
 ## 7. Timing on Spike
 
-The Spike adapter never calls the timing face. A model built on the cp engine
-(`include/vcix_cp.hpp`) still has a clock: its `execute` ticks its components
+The Spike adapter never calls the timing face. A model built on the cp model
+(`src/cp.cc`) still has a clock: its `execute` ticks its units
 until the instruction completes. That is the model's code, not the adapter's;
 the [root README](../../README.md#spike-runs-one-instruction-at-a-time) shows
 it, and what happens when an instruction can never finish.
@@ -360,6 +360,6 @@ it, and what happens when an instruction can never finish.
 
 Spike's `riscv/coprocessor.h` is a copy of `include/coprocessor.h`.
 `tests/contract/run.sh` ("one header") compares the two on every run, and the
-ABI version in the table is checked at load. The branch's own checks are in
+ABI version in the descriptor is checked at load. The branch's own checks are in
 its `ci-tests/vcix/run.sh`: `--machine-config`, the scratchpad, the overlap
 refusal and the extension `coprocessor`.

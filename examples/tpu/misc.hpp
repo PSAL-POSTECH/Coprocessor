@@ -1,6 +1,13 @@
-// A TPU's instructions with no timing of their own: tpu_misc_issue_width of them a cycle, each done the cycle after its
-// issue, when it writes its values: the lane number, the bf16 pack and unpack, the f32 minimum and maximum that carry
-// a NaN, and the DMA (dma.hpp), an untimed side path whose time TOGSim counts.
+// A TPU's instructions with no timing of their own: tpu_misc_issue_width of them a cycle, each done
+// the cycle after its issue, when it writes its values: the lane number, the bf16 pack and unpack,
+// the f32 minimum and maximum that carry a NaN, and the DMA (dma.hpp), an untimed side path whose
+// time TOGSim counts. The encodings: custom-2 is lane number and compute, custom-1 is DMA. pack is
+// custom-2 sf.vc.v.vv funct6 10 (vd's vl words from vs2's vl elements then vs1's, each rounded to
+// bf16, two to a word); unpack_lo / unpack_hi sf.vc.v.iv funct6 10 with the field at 19:15 8 / 9
+// (vd's vl f32 from the first or the last vl of vs2's 2 * vl bf16). minimum / maximum are
+// sf.vc.v.vv funct6 8 / 9: vd's vl f32 the least / greatest of vs2's and vs1's, a NaN if either is,
+// -0 below +0, as the v6e's vmin.f32 / vmax.f32 (XLA's minimum and maximum) where RISC-V's vfmin /
+// vfmax drop a NaN.
 #ifndef TPU_MISC_HPP
 #define TPU_MISC_HPP
 
@@ -15,18 +22,13 @@
 
 namespace tpu {
 
-class Misc : public cp::Component {
+class Misc : public cp::Unit {
   using Cycle = cp::Cycle;
-  using Host = cp::Host;
-  using Insn = cp::Insn;
+  using Insn  = cp::Insn;
 
  public:
-  // custom-2: lane number, compute. custom-1: DMA. pack is custom-2 sf.vc.v.vv funct6 10 (vd's vl words from vs2's vl
-  // elements then vs1's, each rounded to bf16, two to a word); unpack_lo / unpack_hi sf.vc.v.iv funct6 10 with the
-  // field at 19:15 8 / 9 (vd's vl f32 from the first or the last vl of vs2's 2 * vl bf16). minimum / maximum are
-  // sf.vc.v.vv funct6 8 / 9: vd's vl f32 the least / greatest of vs2's and vs1's, a NaN if either is, -0 below +0,
-  // as the v6e's vmin.f32 / vmax.f32 (XLA's minimum and maximum) where RISC-V's vfmin / vfmax drop a NaN.
-  static constexpr uint32_t FUNCTION = 0xFE00707F, FIELD = 0xFE0FF07F;
+  static constexpr uint32_t FUNCTION = 0xFE00707F;
+  static constexpr uint32_t FIELD    = 0xFE0FF07F;
   static constexpr cp::Encoding VLANE_IDX{0x0000305B, FUNCTION, "vlane_idx"};
   static constexpr cp::Encoding COMPUTE{0x0600305B, FUNCTION, "compute"};
   static constexpr cp::Encoding MVIN2{0x0200302B, FUNCTION, "mvin2"};
@@ -41,60 +43,89 @@ class Misc : public cp::Component {
   static constexpr cp::Encoding MINIMUM{0x2000005B, FUNCTION, "minimum"};
   static constexpr cp::Encoding MAXIMUM{0x2400005B, FUNCTION, "maximum"};
 
-  // `name` is the component as its statistics report it; the model that holds the component says it.
-  Misc(cp::Coprocessor &cp, const char *name) : Component(cp, name) {
-    for (const cp::Encoding *e : {&VLANE_IDX, &COMPUTE, &MVIN2, &MVIN, &MVOUT, &DMA_CONFIG_DESC, &DMA_INDEX_KEY, &MVIN3,
-                                  &PACK, &UNPACK_LO, &UNPACK_HI, &MINIMUM, &MAXIMUM})
+  // `name` is the component as its statistics report it; the model that holds the component says
+  // it.
+  Misc(cp::Model &model, const char *name) : cp::Unit(model, name) {
+    for (const cp::Encoding *e :
+         {&VLANE_IDX, &COMPUTE, &MVIN2, &MVIN, &MVOUT, &DMA_CONFIG_DESC, &DMA_INDEX_KEY, &MVIN3,
+          &PACK, &UNPACK_LO, &UNPACK_HI, &MINIMUM, &MAXIMUM}) {
       register_insn(*e);
+    }
   }
-  // width a cycle; a slot is free the cycle after its pop, so 2 x width slots sustain it. A fresh Dma each time.
-  void configure(const cp::Config &config) override {
+
+  // width a cycle; a slot is free the cycle after its pop, so 2 x width slots sustain it. A fresh
+  // Dma each time.
+  void configure(const cp::Params &config) override {
     const uint64_t width = config.uint(WIDTH_KEY, 2);
-    if (width == 0) throw cp::ConfigError(WIDTH_KEY, "0", "is not an issue width: at least 1");
+    if (width == 0) {
+      throw cp::ParamError(WIDTH_KEY, "0", "is not an issue width: at least 1");
+    }
     issue_.set_width(width);
     instructions_.set_capacity(width);
     insns().configure(2 * width, width);
     dma_ = Dma{};
     dma_.configure(config);
   }
+
   void reset() override { dma_.reset(); }
-  // Up to the issue width of the instructions issued before this cycle: each writes its values and is done. A
-  // transfer on a machine with no scratchpad is a fault (mvin2 and mvin3 are mvin's); one that leaves the scratchpad
-  // (Spike only, where the values run) a fault with Dma::INVALID_SPAD_ACCESS.
+
+  // Up to the issue width of the instructions issued before this cycle: each writes its values and
+  // is done. A transfer on a machine with no scratchpad is a fault (mvin2 and mvin3 are mvin's);
+  // one that leaves the scratchpad (Spike only, where the values run) is Dma::INVALID_SPAD_ACCESS.
   void cycle() override {
     while (insns().length() && issue_.utilize(1)) {
       const Insn in = insns().pop();
       instructions_.add(1);
       if (transfer(in) && !dma_.scratchpad()) {
-        fault(in, message("%s: the machine description has no %s", is(in, MVOUT) ? MVOUT.name : MVIN.name, Dma::SPAD_LANE_KEY));
+        fail(in, message("%s: the machine description has no %s",
+                         is(in, MVOUT) ? MVOUT.name : MVIN.name, Dma::SPAD_LANE_KEY));
         continue;
       }
       std::string why;
-      values([&](const Host &host) { why = apply(host, in); });
-      if (!why.empty())
-        fault(in, why, Dma::INVALID_SPAD_ACCESS);
-      else
+      if (functional()) {
+        const cp::ExecContext &ctx = this->ctx();
+        why                        = apply(ctx, in);
+      }
+      if (!why.empty()) {
+        fail(in, why, Dma::INVALID_SPAD_ACCESS);
+      } else {
         complete(in);
+      }
     }
   }
 
  private:
-  static bool is(const vcix_insn &insn, const cp::Encoding &e) { return (insn.bits & e.mask) == e.match; }
-  static bool transfer(const vcix_insn &insn) {
+  static bool is(const cp_insn &insn, const cp::Encoding &e) {
+    return (insn.bits & e.mask) == e.match;
+  }
+
+  static bool transfer(const cp_insn &insn) {
     return is(insn, MVIN) || is(insn, MVIN2) || is(insn, MVIN3) || is(insn, MVOUT);
   }
-  // Its values, and why a transfer left the scratchpad ("" if it did not): compute writes nothing, and dma_index_key's
-  // x[rs1], which once named the indirect transfers' index dumps, is read by nothing now.
-  std::string apply(const Host &host, const Insn &insn) {
-    if (is(insn, VLANE_IDX)) vlane_idx(host, insn);
-    else if (is(insn, PACK)) pack(host, insn);
-    else if (is(insn, UNPACK_LO)) unpack(host, insn, 0);
-    else if (is(insn, UNPACK_HI)) unpack(host, insn, insn.vl);
-    else if (is(insn, MINIMUM)) extreme(host, insn, false);
-    else if (is(insn, MAXIMUM)) extreme(host, insn, true);
-    else if (is(insn, DMA_CONFIG_DESC)) dma_.dma_config_desc(host, insn);
-    else if (is(insn, MVOUT)) return dma_.mvout(host, insn);
-    else if (transfer(insn)) return dma_.mvin(host, insn);
+
+  // Its values, and why a transfer left the scratchpad ("" if it did not): compute writes nothing,
+  // and dma_index_key's x[rs1], which once named the indirect transfers' index dumps, is read by
+  // nothing now.
+  std::string apply(const cp::ExecContext &ctx, const Insn &insn) {
+    if (is(insn, VLANE_IDX)) {
+      vlane_idx(ctx, insn);
+    } else if (is(insn, PACK)) {
+      pack(ctx, insn);
+    } else if (is(insn, UNPACK_LO)) {
+      unpack(ctx, insn, 0);
+    } else if (is(insn, UNPACK_HI)) {
+      unpack(ctx, insn, insn.vl);
+    } else if (is(insn, MINIMUM)) {
+      extreme(ctx, insn, false);
+    } else if (is(insn, MAXIMUM)) {
+      extreme(ctx, insn, true);
+    } else if (is(insn, DMA_CONFIG_DESC)) {
+      dma_.dma_config_desc(ctx, insn);
+    } else if (is(insn, MVOUT)) {
+      return dma_.mvout(ctx, insn);
+    } else if (transfer(insn)) {
+      return dma_.mvin(ctx, insn);
+    }
     return "";
   }
 
@@ -102,71 +133,98 @@ class Misc : public cp::Component {
   static uint32_t bf16_of(float f) {
     uint32_t u;
     std::memcpy(&u, &f, sizeof u);
-    if ((u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu)) return (u >> 16) | 0x40u;
+    if ((u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu)) {
+      return (u >> 16) | 0x40u;
+    }
     return (u + 0x7FFFu + ((u >> 16) & 1u)) >> 16;
   }
-  // pack: f32 registers packed into bf16, two to a 32-bit word, as the v6e's VPU packs. vd's vl words are
-  // vs2's vl elements then vs1's, element 2w in the low half of word w.
-  static void pack(const Host &host, const Insn &insn) {
-    for (uint32_t lane = 0; lane < host.lanes(); lane++) {
+
+  // pack: f32 registers packed into bf16, two to a 32-bit word, as the v6e's VPU packs. vd's vl
+  // words are vs2's vl elements then vs1's, element 2w in the low half of word w.
+  static void pack(const cp::ExecContext &ctx, const Insn &insn) {
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
       std::vector<float> both;
-      for (uint32_t i = 0; i < insn.vl; i++) both.push_back(get<float>(host, lane, cp::rs2(insn), i));
-      for (uint32_t i = 0; i < insn.vl; i++) both.push_back(get<float>(host, lane, cp::rs1(insn), i));
-      for (uint32_t w = 0; w < insn.vl; w++)
-        put<uint32_t>(host, lane, cp::rd(insn), w, bf16_of(both[2 * w]) | (bf16_of(both[2 * w + 1]) << 16));
+      for (uint32_t i = 0; i < insn.vl; i++) {
+        both.push_back(get<float>(ctx, lane, cp::rs2(insn), i));
+      }
+      for (uint32_t i = 0; i < insn.vl; i++) {
+        both.push_back(get<float>(ctx, lane, cp::rs1(insn), i));
+      }
+      for (uint32_t w = 0; w < insn.vl; w++) {
+        put<uint32_t>(ctx, lane, cp::rd(insn), w,
+                      bf16_of(both[2 * w]) | (bf16_of(both[2 * w + 1]) << 16));
+      }
     }
   }
 
   // A bf16 widened to f32, exactly: its bits are the f32's upper half.
   static float f32_of_bf16(uint32_t h) {
     const uint32_t u = (h & 0xFFFFu) << 16;
-    float f;
+    float          f;
     std::memcpy(&f, &u, sizeof f);
     return f;
   }
-  // unpack_lo / unpack_hi: the pack the other way. vs2's vl words hold 2 * vl bf16, 2w low and 2w + 1 high in word w;
-  // vd's vl f32 are elements first .. first + vl - 1: 0 for unpack_lo, vl for unpack_hi.
-  static void unpack(const Host &host, const Insn &insn, uint32_t first) {
-    for (uint32_t lane = 0; lane < host.lanes(); lane++) {
+
+  // unpack_lo / unpack_hi: the pack the other way. vs2's vl words hold 2 * vl bf16, 2w low and 2w +
+  // 1 high in word w; vd's vl f32 are elements first .. first + vl - 1: 0 for unpack_lo, vl for
+  // unpack_hi.
+  static void unpack(const cp::ExecContext &ctx, const Insn &insn, uint32_t first) {
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
       std::vector<uint32_t> words(insn.vl);
-      for (uint32_t w = 0; w < insn.vl; w++) words[w] = get<uint32_t>(host, lane, cp::rs2(insn), w);
+      for (uint32_t w = 0; w < insn.vl; w++) {
+        words[w] = get<uint32_t>(ctx, lane, cp::rs2(insn), w);
+      }
       for (uint32_t i = 0; i < insn.vl; i++) {
         const uint32_t e = first + i;
-        put<float>(host, lane, cp::rd(insn), i, f32_of_bf16(words[e / 2] >> (16 * (e & 1))));
+        put<float>(ctx, lane, cp::rd(insn), i, f32_of_bf16(words[e / 2] >> (16 * (e & 1))));
       }
     }
   }
 
-  // minimum / maximum: element i of vd is the least (greatest with `greatest`) of vs2's and vs1's element i, the
-  // quiet NaN 0x7FC00000 if either is a NaN, and -0 the lesser of the two zeros.
-  static void extreme(const Host &host, const Insn &insn, bool greatest) {
-    for (uint32_t lane = 0; lane < host.lanes(); lane++)
+  // minimum / maximum: element i of vd is the least (greatest with `greatest`) of vs2's and vs1's
+  // element i, the quiet NaN 0x7FC00000 if either is a NaN, and -0 the lesser of the two zeros.
+  static void extreme(const cp::ExecContext &ctx, const Insn &insn, bool greatest) {
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
       for (uint32_t i = 0; i < insn.vl; i++) {
-        const uint32_t a = get<uint32_t>(host, lane, cp::rs2(insn), i), b = get<uint32_t>(host, lane, cp::rs1(insn), i);
-        put<uint32_t>(host, lane, cp::rd(insn), i, extreme_of(a, b, greatest));
+        const uint32_t a = get<uint32_t>(ctx, lane, cp::rs2(insn), i);
+        const uint32_t b = get<uint32_t>(ctx, lane, cp::rs1(insn), i);
+        put<uint32_t>(ctx, lane, cp::rd(insn), i, extreme_of(a, b, greatest));
       }
+    }
   }
-  static bool is_nan(uint32_t u) { return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu); }
+
+  static bool is_nan(uint32_t u) {
+    return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu);
+  }
+
   static uint32_t extreme_of(uint32_t a, uint32_t b, bool greatest) {
-    if (is_nan(a) || is_nan(b)) return 0x7FC00000u;
-    if ((a | b) == 0x80000000u) return greatest ? (a & b) : (a | b);
+    if (is_nan(a) || is_nan(b)) {
+      return 0x7FC00000u;
+    }
+    if ((a | b) == 0x80000000u) {
+      return greatest ? (a & b) : (a | b);
+    }
     float x, y;
     std::memcpy(&x, &a, sizeof x);
     std::memcpy(&y, &b, sizeof y);
     return (greatest ? x < y : y < x) ? b : a;
   }
 
-  // vlane_idx: every element of vd is the number of its lane, as 64 bits whatever the element width.
-  static void vlane_idx(const Host &host, const Insn &insn) {
-    for (uint32_t lane = 0; lane < host.lanes(); lane++)
-      for (uint32_t i = 0; i < insn.vl; i++) put<int64_t>(host, lane, cp::rd(insn), i, lane);
+  // vlane_idx: every element of vd is the number of its lane, as 64 bits whatever the element
+  // width.
+  static void vlane_idx(const cp::ExecContext &ctx, const Insn &insn) {
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
+      for (uint32_t i = 0; i < insn.vl; i++) {
+        put<int64_t>(ctx, lane, cp::rd(insn), i, lane);
+      }
+    }
   }
 
   static constexpr const char *WIDTH_KEY = "tpu_misc_issue_width";
 
-  cp::Port issue_{*this, "issue", 2};
+  cp::Width   issue_{*this, "issue", 2};
   cp::Counter instructions_{*this, "instructions", 2};
-  Dma dma_;
+  Dma         dma_;
 };
 
 }  // namespace tpu
