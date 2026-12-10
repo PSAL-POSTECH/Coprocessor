@@ -36,13 +36,13 @@ dumps() { grep -c 'Begin Simulation Statistics' "$BUILD/m5out-stats-$1/stats.txt
 
 # counts <program> <dump>: rows in at the systolic array, its input pushes and its pops committed
 counts() {
-  echo "$(stat "$1" "$2" vcix.SYSTOLIC.rows) $(stat "$1" "$2" vcix.committed.systolic_input_push)" \
-    "$(stat "$1" "$2" vcix.committed.systolic_pop)"
+  echo "$(stat "$1" "$2" cp.SYSTOLIC.rows) $(stat "$1" "$2" cp.committed.systolic_input_push)" \
+    "$(stat "$1" "$2" cp.committed.systolic_pop)"
 }
 
-# listed <program> <dump>: the dump's vcix.<group>.<counter> statistics but the commit counts, sorted
+# listed <program> <dump>: the dump's cp.<group>.<counter> statistics but the commit counts, sorted
 listed() {
-  awk -v n="$2" '/Begin Simulation Statistics/ { s++ } s == n && $1 ~ /\.vcix\./ { sub(/.*\.vcix\./, "", $1); print $1 }' \
+  awk -v n="$2" '/Begin Simulation Statistics/ { s++ } s == n && $1 ~ /\.cp\./ { sub(/.*\.cp\./, "", $1); print $1 }' \
     "$BUILD/m5out-stats-$1/stats.txt" | grep -v '^committed\.' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'
 }
 COUNTERS="MISC.instructions MSA.rows MSA.rows_in_flight SFU.instructions SYSTOLIC.rows SYSTOLIC.rows_in_flight XLU.elements XLU.elements_in_flight"

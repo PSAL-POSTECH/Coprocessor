@@ -1,243 +1,230 @@
-# Units sfu / misc / dma against `vcix_cp.hpp.design`
+# Units Sfu, Misc and Dma
 
-Files (new versions, nothing in the repo edited):
-- `units/examples/tpu/sfu.hpp` (166 lines; today 127)
-- `units/examples/tpu/misc.hpp` (143 lines; today 140)
-- `units/examples/tpu/dma.hpp` (271 lines; today 271: `+reset()`, `-dma_index_key`)
-- `units/check/{units.cc,spike.cc}`: throwaway checks; rebuilt against the revised headers in `verify/sm/` (FACT: the
-  same output, byte for byte, as against the first header).
+`examples/tpu/sfu.hpp` (`tpu::Sfu`), `examples/tpu/misc.hpp` (`tpu::Misc`) and `examples/tpu/dma.hpp` (`tpu::Dma`, a
+value-only helper that Misc owns). All three are written on the framework in `include/cp/*.hpp` and `src/cp.cc`: a
+unit is a `cp::Unit` whose `cycle()` works the head of `insns()`; its waits are `Queue`, `Pipeline` and `Port`
+blocks; `complete()` ends an instruction and `fail()` ends a wrong one.
 
-Labels: **FACT** means read in the repo (`file:line`) or measured by the throwaway check. The check compiles
-`g++ -std=c++17 -Wall -Wextra -Werror` against the design header and the repo's `vcix_accel.hpp`, with no simulator,
-in a gem5-style loop that polls `ready()`. **DERIVED** means worked out from the rules and not run in any simulator.
-**OPINION** means a judgement.
+Every rule below cites the code that implements it (`path:line`) and, where a test pins a number, the test. The framework's exact semantics are in `docs/design/ENGINE.md` (§2 timing, §3 per-cycle order and visibility, §4 blocks, §5 functional host, §6 statistics, §7 trace).
 
-All three files compile without warnings. Both checks pass: the timing numbers below, the Spike values (vexp, the
-sfu_push/sfu_pop round trip of two registers over two lanes, vlane_idx), and the three refusal messages with exit 1
-(FACT, `units/check`).
+## 0. Framework rules these units rely on
 
----
+- **Clock.** In one cycle the simulator calls `tick`, then `ready`, then `commit`, then `can_accept` and `issue`
+  (`include/cp/model.hpp:43`). gem5 makes these calls once a cycle: `tick` (`execute.cc:603` on branch `cp-abi14`),
+  the result-ready check (`execute.cc:630`), `commit` (`execute.cc:1246`), `can_accept` (`execute.cc:821`) and
+  `issue` (`execute.cc:831`). A squash restores the model from a copy (`execute.cc:664`, `include/cp/instance.hpp:80`).
+  The functional host calls `Model::execute`, which ticks until the unit accepts, enters the instruction, and ticks
+  until it completes (`src/cp.cc:323-337`).
+- **Tick order.** `Model::tick` runs every unit's `cycle()`, then every block's `cycle()` (`src/cp.cc:361-369`), so a
+  `Pipeline` row pushed in cycle t is at its head from t + latency (`include/cp/pipeline.hpp:15-17`).
+- **Queue visibility.** A row pushed in t is visible from t + 1; a slot a pop frees in t is free from t + 1
+  (`include/cp/queue.hpp:16-19`). `available()` is the free slots and the pushes left this cycle (`queue.hpp:87-91`).
+- **`insns()`.** The framework gives every unit `insns()` with capacity 2 and one push a cycle
+  (`src/cp.cc:253`); a unit may reconfigure it. `can_accept` is `valid()` (default true) and `!insns().full()`
+  (`src/cp.cc:339-343`). An instruction enters `insns()` at issue in cycle t and is first visible to `cycle()` in
+  t + 1.
+- **Completion and faults.** `complete(insn)` makes `ready(id)` true from that cycle (`src/cp.cc:270-273`). `fail(insn,
+  why, code)` records the fault and completes the instruction (`src/cp.cc:275-278`); the process prints `why` and
+  exits with `code` when the instruction retires: at gem5's commit (`src/cp.cc:354-358`, `450-466`) or when the
+  functional host's `execute` returns (`src/cp.cc:331`). A squashed instruction never commits, so it never exits.
+- **Counters.** A `cp::Counter` is a statistic `<unit>.<name>`; capacity > 0 marks a unit that does at most that many
+  a cycle, 0 a plain count (`include/cp/counter.hpp:10-11`). gem5 prints it as `cp.<unit>.<name>`
+  (`coprocessor_model.cc:44-109`). The tpu example names its units `SFU` and `MISC` (`examples/tpu/tpu.cc:19-20`);
+  tpuv3 and tpuv6e name them `TPUV3_SFU`, `TPUV3_MISC` and `TPUV6E_SFU`, `TPUV6E_MISC`
+  (`examples/tpuv3/tpuv3.cc:31-32`, `examples/tpuv6e/tpuv6e.cc:30-31`).
+- **Stall check.** On the functional host a tick that moves nothing in the instruction's unit ends the run
+  (`src/cp.cc:233-248`). Queue pushes and pops, pipeline aging and `Port` use count as motion
+  (`queue.hpp:107-111`, `pipeline.hpp:141-153`, `src/cp.cc:195-209`), so a unit that waits only on its blocks is
+  never judged stuck while they drain.
+- **Trace.** With `cp_trace: 1` every issue prints `[cp] issue <name>: ...` and the unit's `trace_queues` adds a
+  fragment (`src/cp.cc:473-489`).
 
-## 1. Sfu (`tpu::Sfu`, a `tpu::Component`)
+## 1. Sfu
+
+The special-function unit: seven functions (`verf`, `vtanh`, `vsin`, `vcos`, `vlog`, `vatan`, `vexp`) and the two
+instructions of the EUP queue, `sfu_push` and `sfu_pop` (`sfu.hpp:39-47`). One pipeline, the EUP, serves all of them
+and takes one register a cycle.
 
 ### Blocks
 
 | block | kind | sized by | role |
 |---|---|---|---|
-| `insns()` | `Queue<Insn>` | default `(2, 1)` | one a cycle, exactly (§4) |
-| `instructions` | `Counter`, capacity 1 | — | counts each instruction as it leaves `insns()`: `SFU.instructions` in stats |
-| `function` | `Pipeline<Insn>` | (`tpu_sfu_latency_cycles`, 1) | the seven special functions |
-| `eup_input` | `Queue<Register>` | `tpu_sfu_queue_registers` | the registers sfu_push queues |
-| `eup` | `Pipeline<Register>` | (`tpu_sfu_latency_cycles`, 1) | the EUP: one register enters a cycle |
-| `eup_output` | `Queue<Register>` | `tpu_sfu_queue_registers` | the results sfu_pop takes |
-| `moved_` | plain | — | registers the head has moved so far |
+| `insns()` | `Queue<Insn>` | default: capacity 2, one push a cycle | one instruction accepted a cycle |
+| `instructions` | `Counter`, capacity 1 | -- | counted when an instruction leaves `insns()` (`sfu.hpp:94-98`) |
+| `eup_input` | `Queue<Register>` | `tpu_sfu_queue_registers` (16) | registers `sfu_push` has queued (`sfu.hpp:67`, `243`) |
+| `eup` | `Pipeline<Row>` | latency `tpu_sfu_latency_cycles` (10), interval 1 | the EUP; one register enters a cycle (`sfu.hpp:66`) |
+| `eup_output` | `Queue<Register>` | `tpu_sfu_queue_registers` | registers `sfu_pop` takes (`sfu.hpp:68`) |
+| `moved_` | plain member | -- | registers the head has moved so far; 0 when the head leaves (`sfu.hpp:97`) |
 
-No `eup` port: the pipeline's interval 1 times one register a cycle.
-
-### Diagram
+A `Row` in `eup` is either one register of a special function (`j` of its group) or one queued push register
+(`sfu.hpp:29-34`). Both kinds share the one pipeline, which is why they compete for its single slot a cycle.
 
 ```
- gem5 issue / Spike execute
-          |
-          v
-   +-------------+   head, one a cycle   +--------------------------+
-   | insns (2)   |---------------------->| counted: instructions    |  SFU.instructions
-   +-------------+                       +--------------------------+
-          |  verf..vexp           sfu_push |                 ^ sfu_pop
-          v                                v                 |
-   +----------------+          +----------------+     +-----------------+
-   | function       |          | eup_input (Q)  |     | eup_output (Q)  |
-   | Pipeline L, 1  |          +----------------+     +-----------------+
-   +----------------+                  | 1/cycle               ^ take if not full
-          | take: values, complete     v                       |
-          v                    +--------------------------------+
-     ready(id)                 | eup  Pipeline L, 1             |
-                               +--------------------------------+
+ issue ──► insns() ── head ──┬─ special function ──────────────► eup ──► last register out: vd written, complete
+                             ├─ sfu_push ──► eup_input ──1/cycle─► eup ──► eup_output ──► sfu_pop takes, writes vd
+                             └─ sfu_pop  ◄───────────────────────────────── eup_output
 ```
 
-### Per instruction
+### Order inside `cycle()` (`sfu.hpp:75-99`)
 
-The order inside `cycle()` is:
-1. take a finished `function` row;
-2. move `eup` → `eup_output`, then `eup_input` → `eup`;
-3. work the head of `insns()`.
+1. The EUP's finished head leaves. A special function's register is dropped, and the function completes when its last
+   register leaves. A pushed register moves into `eup_output` if it has room; if not it stays, and the pipeline holds.
+2. One register from `eup_input` enters the EUP, if the EUP takes it.
+3. The head of `insns()` works (`head()`); when it returns true the instruction leaves, is counted, and `moved_` is
+   cleared.
 
-Because pop runs before push, a full pipeline still takes one row in and one row out each cycle.
+Because the EUP pops before it pushes, a full pipeline still takes one row in and one out in the same cycle. A queued
+push register enters before the head's next special-function register, because step 2 runs before step 3.
 
-- **verf, vtanh, vsin, vcos, vlog, vatan, vexp**
-  - Accept: always (`valid()` is flow control only). An element width the unit does not compute is a `fault()` as the
-    instruction reaches the head: it computes 16 or 32 bits, 64 bits only for vlog and vatan, and anything when vl is
-    0. The rule is unchanged.
-  - Path: issued at t, then at `tick(t+1)` the head goes into `function` (and `entry` is spent). Its row is done at
-    t+1+L. In that cycle `cycle()` takes it, writes `vd = f(vs2)` through `values()`, and calls `complete()`.
-  - Result: ready at **t+L+1** (FACT check: 11 for L=10).
-- **sfu_push** (sew 32 only)
-  - Path: at `tick(t+1)` the head pushes into `eup_input` as many of its group's registers as fit, one row each.
-    Each row's 2^x values are computed through `values()` as the row is pushed.
-  - It stays the head until the last register is in. With room for all of them it completes at t+1, as today.
-  - After that, `eup` takes one register a cycle and holds each for L cycles.
-- **sfu_pop** (sew 32 only)
-  - Path: it is accepted at once. As the head, it takes from `eup_output` every visible row it still needs, each cycle,
-    and writes register j of vd's group up to vl. It completes with its last register.
-  - A pop with nothing left to take anywhere (input queue, EUP and output queue empty) is a `fault()`:
-    `tpu: sfu_pop: lane 0 has no pushed result left`, exit 1 on Spike as its execute returns, on gem5 as it commits.
-    This text is unchanged (FACT check).
-  - Change from today: the pop used to be refused until its rows were out (FACT today's `sfu.hpp:85`, receive at issue).
-    It now waits in `insns()`. Decision 3 makes waiting the job of `cycle()`.
-- **Stall:** the EUP uses the MinorFU rule. It holds only while its finished head cannot enter a full `eup_output`.
-  Today it stopped whenever the output queue was full (`Stall::WHEN_OUTPUT_FULL`, FACT today's `sfu.hpp:54`). The
-  values are the same, and the cycles change only under back-pressure. No test pins EUP back-pressure.
-- **Refusals:** the head's `fault(in, message(...))`. Every refusal prints
-  `tpu: <name>: an element of <sew> bits is not supported`. `tpu: vexp: an element of 64 bits is not supported` is
-  grepped at `tests/tpu/functional/run.sh:154` (FACT check).
-- **Trace:** for sfu_push and sfu_pop it prints `, input queue N, output queue M` from `eup_input.size()` and
-  `eup_output.size()`, as today.
+### Per instruction (`sfu.hpp:114-165`)
 
-## 2. Misc (`tpu::Misc`, a plain `cp::Component`; the trace adds nothing, as today)
+- **Special function.** Always accepted. Each cycle the head pushes its next register into the EUP and leaves after
+  the last one (`sfu.hpp:161-164`). A group of G registers (`group_size`, `src/cp.cc:37`) enters one a cycle; when
+  the last register leaves, the unit writes `vd = f(vs2)` through `functional()` and completes (`sfu.hpp:78-86`).
+  Issued at t, a one-register function enters at t + 1 and completes at t + 1 + L: its result is ready L + 1 cycles
+  after its issue (10 gives 11; 4 gives 5: `tests/tpu/run.sh:47-52`, `54-66`).
+- **`sfu_push`** (32-bit elements). The head pushes its group's registers into `eup_input` one row each, as many as
+  fit in this cycle, and completes when the last is in (`sfu.hpp:127-142`). Each row holds `f(vs2)` for the function
+  named by the field at bits 11:7 of the instruction: `PUSHED[0]` is 2^x, the rest are the six single-precision
+  functions (`sfu.hpp:167-180`, `237`). With room for the group it completes in the cycle after its issue
+  (`tests/tpuv6e/run.sh:149-152`: "commit sfu_push: 1 cycles after its issue"). The EUP then takes one register a
+  cycle.
+- **`sfu_pop`** (32-bit elements). Always accepted. As the head it takes every visible row of `eup_output` it still
+  needs, each cycle, writes register j of `vd`'s group up to `vl`, and completes with its last (`sfu.hpp:144-159`).
+  With 8 registers pushed, L = 10, and the pop issued the cycle after the push, the pop commits 19 cycles after its
+  issue, and 13 with L = 4 (`tests/tpuv6e/run.sh:149-156`); the pop's trace line shows `input queue 8, output queue 0`.
+- **Refusals.** All are `fail()` calls made as the instruction reaches the head, exit code 1:
+  - an element width the unit does not compute: `tpu: <name>: an element of <sew> bits is not supported`. A special
+    function computes 16 or 32 bits, 64 bits only for `vlog` and `vatan`, and any width when `vl` is 0; `sfu_push`
+    and `sfu_pop` compute 32 bits only (`sfu.hpp:116-120`, `214-220`; pinned for `vexp` at
+    `tests/tpu/functional/run.sh:156`);
+  - `sfu_push` with a function field of 7 or more: `tpu: sfu_push: function <n> is none of the 7 it computes`
+    (`sfu.hpp:121-125`; `tests/tpu/functional/run.sh:157`);
+  - `sfu_pop` while the input queue, the EUP and the output queue are all empty and registers are still owed:
+    `tpu: sfu_pop: lane 0 has no pushed result left` (`sfu.hpp:154-157`). The text always names lane 0.
+- **Stall.** The EUP holds only while its finished head is a pushed register and `eup_output` is full. A special
+  function's finished register always leaves (`sfu.hpp:78-89`). No test pins this back-pressure.
+- **Counter.** `SFU.instructions` has capacity 1 and counts an instruction when it leaves `insns()`: a special
+  function or `sfu_push` as its last register is accepted by the EUP or queue, a pop as it takes its last register.
+  1000 `vexp`, one issued each cycle, are all accepted and the counter reads 999: the last is never ticked
+  (`tests/tpu/ports.cc:192-203`).
+- **Trace.** For `sfu_push` and `sfu_pop` the issue line adds `, input queue N, output queue M` from
+  `eup_input.size()` and `eup_output.size()` (`sfu.hpp:103-108`). At gem5's issue in t those are the sizes after
+  `tick(t)`.
+
+### Keys (`sfu.hpp:57-69`, `241-243`)
+
+- `tpu_sfu_latency_cycles` (default 10): the EUP depth, at least 1. `0` stops with
+  `tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1` (`tests/tpu/run.sh:176-179`).
+- `tpu_sfu_queue_registers` (default 16): the capacity of both queues, 1 to `UINT32_MAX`.
+
+## 2. Misc
+
+Instructions with no timing of their own: `vlane_idx`, `compute`, `pack`, `unpack_lo`, `unpack_hi`, `minimum`,
+`maximum`, and the DMA's six (`dma_config_desc`, `dma_index_key`, `mvin`, `mvin2`, `mvin3`, `mvout`): 13 encodings
+(`misc.hpp:32-44`). Each completes the cycle after its issue. The DMA's time is not here: TOGSim counts it.
 
 ### Blocks
 
 | block | kind | sized by |
 |---|---|---|
-| `insns()` | `Queue<Insn>` | `(2W, W)`, W = `tpu_misc_issue_width` |
-| `issue` | `Port` | width = W: at most W a cycle |
-| `instructions` | `Counter`, capacity W | counted where `issue` is taken: `MISC.instructions` in stats |
-| `dma_` | plain `tpu::Dma` (copyable: three `uint64_t`) | `dma_ = Dma{}; dma_.configure(config)` (a second configure without the key keeps no stale size); `reset()` clears the descriptor |
+| `insns()` | `Queue<Insn>` | capacity 2W, W pushes a cycle, W = `tpu_misc_issue_width` (default 2) (`misc.hpp:65`) |
+| `issue` | `Port` | W instructions a cycle (`misc.hpp:63`) |
+| `instructions` | `Counter`, capacity W | `MISC.instructions`, counted where `issue` is taken (`misc.hpp:78`) |
+| `dma_` | plain `tpu::Dma` | built afresh and configured on each `configure` (`misc.hpp:66-67`); `reset()` clears its descriptor (`misc.hpp:70`) |
 
-Deleted: `cp::Register<Dma>`. The `Dma configured; … dma_.configure(configured)` dance is replaced by `dma_.reset()` in
-`Misc::reset()`.
+### Per instruction (`misc.hpp:75-95`)
 
-### Diagram
+While `insns()` has a visible row and `issue` has room, the head is popped, counted, and either faulted or given its
+values and completed. Issued at t, it completes at t + 1: all W accepted in a cycle complete together. Eight Misc
+instructions commit 1 cycle after their issue (`tests/tpu/run.sh:168-173`).
 
-```
- gem5 issue / Spike execute (at most W a cycle, see section 4)
-          |
-          v
-   +----------------+  up to W a cycle   +---------------------+
-   | insns (2W)     |------------------->| issue port (W)      | MISC.instructions
-   +----------------+                    +---------------------+
-                                                   |
-                                                   v
-                                values(): vlane_idx | pack | unpack_lo/hi |
-                                          dma_config_desc | mvin/mvin2/mvin3 | mvout
-                                          (compute, dma_index_key: nothing)
-                                                   |
-                                                   v
-                                               complete -> ready(id)
-```
-
-### Per instruction
-
-All eleven instructions take the same path. Issued at t, the instruction leaves `insns()` at `tick(t+1)` as long as
-`issue` has room, so up to W a cycle. It spends 1 at `issue`, writes its values through `values()`, and completes. It is
-ready at **t+1**, the same as today.
-
-Values on Spike are identical, because Spike runs each instruction to its end before the next:
-- `dma_config_desc`, `mvin*` and `mvout` used to write at issue (`on_issue`) and now write at t+1;
-- the others used to write at done (t+1) and still do.
-
-`MVIN ERROR: Scratchpad address overflow: 0x…`, with exit 200 (grepped at `tests/tpu/functional/run.sh:165`), is a
-`fault(in, why, Dma::INVALID_SPAD_ACCESS)` raised by `Misc::cycle`: `Dma::mvin` / `Dma::mvout` return the why ("" when
-the transfer stayed inside the lane's scratchpad; `MVOUT ERROR: …` the same way), `apply()` passes it up, and the
-instruction is faulted instead of completed. The elements before the overflowing one are already written, as before.
-Spike exits 200 as the execute returns (FACT: throwaway `verify/exitcode/faultcode_check`, `0xd0080000`, exit 200).
-On gem5 the values never run, so neither does the check — as before.
-
-A transfer (mvin, mvin2, mvin3, mvout) on a machine without `vpu_spad_size_kb_per_lane` is accepted and faulted as it
-leaves `insns()`: `fault()` with `tpu: mvin: the machine description has no vpu_spad_size_kb_per_lane`, using `mvout`
-for mvout and `mvin` for mvin2 and mvin3, as today (FACT check, mvin3). Misc includes `machine.hpp` for
-`tpu::message`.
+- **Values** (`apply`, `misc.hpp:109-130`; only on the functional host): `vlane_idx` writes each element's lane number as
+  64 bits; `pack` rounds f32 to bf16 and packs two to a word; `unpack_lo` / `unpack_hi` widen them back; `minimum` /
+  `maximum` return a quiet NaN if either input is NaN and order -0 below +0; the DMA instructions go to `dma_`.
+  `compute` and `dma_index_key` write nothing: `apply` has no case for them.
+- **Transfers without a scratchpad.** `mvin`, `mvin2`, `mvin3` and `mvout` on a machine with no
+  `vpu_spad_size_kb_per_lane` are `fail()`ed as they leave `insns()`, on every host:
+  `tpu: mvin: the machine description has no vpu_spad_size_kb_per_lane`, naming `mvout` for `mvout` and `mvin` for the
+  other three (`misc.hpp:79-83`).
+- **Scratchpad overflow.** `Dma::mvin` / `Dma::mvout` return why a transfer left the lane's scratchpad (empty if it did
+  not); a non-empty why is `fail(in, why, Dma::INVALID_SPAD_ACCESS)`, exit code 200 (`misc.hpp:84-93`,
+  `dma.hpp:46`). The text is `MVIN ERROR: Scratchpad address overflow: 0x<address>` (or `MVOUT ERROR`; `dma.hpp:50-58`),
+  pinned at `tests/tpu/functional/run.sh:168`. Values never run on gem5, so neither does this check there.
+- **Width.** `tpu_misc_issue_width` must be at least 1: `tpu_misc_issue_width: '0' is not an issue width: at least 1`
+  (`misc.hpp:59-62`, `tests/tpu/run.sh:225`). On the generic gem5 machine, whose CPU issues up to 12 instructions a
+  cycle, at most W Misc instructions issue a cycle: 2 by default, 3 with `tpu_misc_issue_width: 3`
+  (`tests/tpu/run.sh:205-224`).
+- **Counter.** `MISC.instructions` has capacity W. Ten independent instructions are accepted two a cycle for five
+  cycles; the counter reads 10 and all 10 commit (`tests/tpu/ports.cc:227-250`).
+- **Trace.** Misc adds nothing to the issue line (the default `trace_queues`, `include/cp/unit.hpp:45-46`).
 
 ## 3. Dma (values only, no timing)
 
-- Unchanged except for two things:
-  - `reset()` is added (descriptor ← 0, as configure left it);
-  - `dma_index_key` is deleted, because nothing calls it. Misc's `apply()` treats the instruction as writing nothing,
-    and its comment keeps the reason.
-- All messages, exit codes 200, key names and the default base `0xD0000000` are verbatim; the two `std::exit(200)`
-  became return values (`std::string mvin/mvout`, built by `Dma::overflow`), the exit itself is `fault()`'s.
+`tpu::Dma` moves a tensor of up to four dimensions between memory and the lane scratchpads, one slice of the split axis
+per lane. It has no clock; Misc calls it from `cycle()` on the functional host (`dma.hpp:1-6`).
 
----
+- **Descriptor.** `dma_config_desc` stores `x[rs1]` (`dma.hpp:60-62`). `mvin` and `mvout` read the descriptor from
+  guest memory at that address: four `dim_size`, `dim_low`, `dim_high` (32-bit), four `mm_stride` and `spad_stride`
+  (64-bit), element size, lane stride, split axis, flags (bit 0 indirect, 1 masked, 2 accumulate, 3 accumulate in
+  float, 4-7 skip axes, honoured by `mvin` only), the indirect index parameters, a fill value, and a memory window
+  (`dma.hpp:139-171`). `rs1` is the memory address and `rs2` the scratchpad address of the transfer (`dma.hpp:142-143`).
+- **`mvin`** writes the lane scratchpads. A lane beyond the used lanes, a masked-out element, or an address outside the
+  memory window writes the fill value; an element on a skipped axis is not written (`dma.hpp:291-346`).
+- **`mvout`** writes memory. An element with no address, or outside the memory window, is not written; an accumulating
+  `mvout` adds to what memory holds, in float for the float flag, NaN taken from the scratchpad side first
+  (`dma.hpp:348-440`).
+- **Scratchpad range.** A transfer whose lane-relative scratchpad address reaches `vpu_spad_base_vaddr +
+  vpu_spad_size_kb_per_lane * 1024` returns the overflow why and ends (`dma.hpp:324-327`, `379-382`).
+- **Descriptor faults.** A descriptor that splits axis 4 or more, has an element size or lane stride of 0, a dimension
+  of 0, a tensor too large to hold, an index of an unsupported size, or reaches past its tensor ends the run at
+  once with `tpu: <instruction>: ...` and exit code 1 (`dma.hpp:173-183`, `217`, `279`, `436`; `tpu::fail`,
+  `examples/tpu/values.hpp:20-28`). This exit does not wait for the instruction to commit.
+- **Retry after a memory trap.** `Dma` keeps how far a transfer got in a `Progress` shared by every copy of the model
+  (`std::shared_ptr`, `dma.hpp:106-111`, `448-449`). When the functional host runs a trapped instruction again, the
+  framework restores the model from its copy (`include/cp/instance.hpp:52-66`); the shared `Progress` is not restored,
+  so the retry resumes from the element it stopped at with the same addresses (`dma.hpp:115-131`). Each element moves
+  once and an accumulating `mvout` adds once. A finished or faulted transfer clears it (`dma.hpp:134-137`).
+- **Keys** (`dma.hpp:28-33`, `443`): `vpu_spad_size_kb_per_lane` (absent: no scratchpad, transfers fault, `scratchpad()`
+  false) and `vpu_spad_base_vaddr` (hex, default `0xD0000000`).
+- **`dma_index_key`** is accepted and does nothing. A run that names it first, under a base path, moves the same data
+  and writes no file (`tests/tpu/functional/run.sh:116-123`).
 
-## 4. The one-a-cycle and W-a-cycle accept rule (adopted: `Queue::configure(capacity, per_cycle)`)
+## 4. Accepting one a cycle, or W a cycle
 
-**FACT (check):** a slot popped at t is free from t+1, also for `can_accept(t+1)`, so a depth alone sustains d/2 and
-bursts d. Today `entry` (width 1) and `issue` (width W) were checked at accept, so the limit was exact (FACT today's
-`vcix_cp.hpp:386`).
+`Queue::configure(capacity, per_cycle)` bounds the pushes a cycle (`include/cp/queue.hpp:25-27`). A slot a pop frees
+is free only from the next cycle, so a queue of depth d sustains d / 2 a cycle, and 2W deep with W a cycle sustains W.
 
-The tests that pin the per-cycle limit:
-- `tests/tpu/run.sh:47-51`: "1 cycles after the last issue", four times;
-- `tests/tpu/run.sh:210-211,221-222`: "at most 2" and "at most 3";
-- `tests/tpu/ports.cc:228`: `now == 2` every cycle.
+- Sfu keeps the default, capacity 2 and one a cycle. Five `vexp` issue on five consecutive cycles
+  (`tests/tpu/run.sh:47-52`).
+- Misc configures `insns().configure(2 * width, width)` (`misc.hpp:65`). With W = 2 it accepts exactly 2 a cycle, with
+  W = 3 exactly 3 (`tests/tpu/run.sh:205-224`, `tests/tpu/ports.cc:227-250`).
 
-The config key's meaning, "W a cycle", is a decision-8 keep.
+Neither unit overrides `valid()`.
 
-**What the files do now:** the framework's per-cycle limit. Sfu keeps the default `(2, 1)`; Misc calls
-`insns().configure(2 * width, width)`. `held_` and `valid()` are deleted from both.
-- FACT (`verify/sm/units`): 5 vexp go in one a cycle; Misc takes exactly 2, 2, 2, 2, 2 (W=2) and 3, 3, 3, 1 (W=3) —
-  identical to the `held_` version.
+## 5. Statistics
 
-## 5. Statistics: gem5 `stats.txt` lines
-
-A component's statistics are its counters (ENGINE §6); `.` becomes `_`. SFU and MISC have one each:
+A unit's statistics are its counters. gem5 prints them as `cp.<unit>.<name>`, with the unit name of section 0:
 
 ```
-# prefix system.cpu.executeFuncUnits.funcUnits<N>.
-vcix.SFU.instructions   # capacity 1
-vcix.MISC.instructions  # capacity W
+cp.SFU.instructions    # capacity 1
+cp.MISC.instructions   # capacity W
 ```
 
-Example, tpuv6e `sfu.S` (push m8, then pop m8, L=10) (FACT check):
-- `SFU.instructions 2`
+`tests/stats/run.sh:48` lists them among the model's counters; `tests/tpuv3/ports.cc:39-40` and
+`tests/tpuv6e/ports.cc:39-40` pin the names and capacities (1 and 2) of the other two machines. Ports, queues and
+pipelines are behaviour and no statistic.
 
-`tests/stats/run.sh` `listed` finds `vcix.SFU.instructions` and `vcix.MISC.instructions`.
+## 6. Timing pinned by tests
 
-## 6. Re-baselined tests (gem5 numbers DERIVED, not run in gem5)
-
-Assumption A (OPINION): with an `Unknown` latency, Minor issues a dependent instruction in the cycle in which its
-producer's `ready()` turns true. Today's fixed-latency path did the same.
-
-| test | old | new (derived) | why |
-|---|---|---|---|
-| `tests/tpu/run.sh:47-51` vexp burst issues | first, then "1 cycles after", ×4 | same | `insns()` 2 + one a cycle (§4); FACT check: issues 1,2,3,4,5 |
-| `tests/tpu/run.sh:52` "commit vexp: N cycles after its issue" ×5 | 10 | **11** | pop at t+1, `function` L, take at t+L+1 (FACT check: 11 ×5) |
-| `tests/tpu/run.sh:64` chain, sfu (L=10): readers / commits | 10 / 10, 11 commit lines | **11 / 11**, 11 lines | producer ready at t+11; reader per A |
-| `tests/tpu/run.sh:66` chain, `tpu_sfu_latency_cycles: 4` | 4 / 4 | **5 / 5** | the same, L=4 |
-| `tests/tpu/run.sh:190` chain on script_systolic.py | 10 | **11** | the same |
-| `tests/tpu/run.sh:161` Misc "commit X: 1 cycles after its issue" (8 of 10) | 1 | **1** | pop and complete at t+1 (FACT check: ≤ 1) |
-| `tests/tpu/run.sh:164` "issue systolic weight push: 10 cycles after the last issue…" | 10 | **11** | it reads the vexp's v4, so per A it comes 11 after (the systolic queue numbers belong to the systolic design) |
-| `tests/tpu/run.sh:210-211` misc_per_cycle, W=2 | at most 2, all 8 | **2, 8** | §4 accept rule |
-| `tests/tpu/run.sh:221-222` W=3 | 3, 8 | **3, 8** | §4 |
-| `tests/tpu/run.sh:172,225` config errors (`'0' is not a pipeline depth` / `is not an issue width`) | exit 1 | **exit 1**, same text | `ConfigError` is thrown before `Pipeline::configure` |
-| `tests/tpu/ports.cc:191-203` 1000 vexp, one a cycle | all accepted; SFU.instructions 1000 | all accepted; **999** | counted at the pop in `tick(t+1)`, and the 1000th is never ticked |
-| `tests/tpu/ports.cc:227-249` misc: 10 offered | 2 a cycle × 5, instructions 10 of capacity 2, committed 10 | **same** | FACT check; the driver must poll `ready()` (design §8) |
-| `tests/tpu/ports.cc:115-139` list | the counters + encodings | unchanged | ports, queues and pipelines are no statistics |
-| `tests/tpuv3/ports.cc:37`, `tests/tpuv6e/ports.cc:37` lists | 4 units | grows the same way | the same |
-| `tests/tpuv6e/run.sh:126-128` push m8 → pop, L=10 | "issue sfu_pop: **18** cycles after the last issue, 0 in flight, input queue 0, output queue 8"; pop commit 1 after its issue | "issue sfu_pop: **1** cycles after the last issue, **0 or 1** in flight, input queue **8**, output queue **0**"; pop commit **19** after its issue; push issue → pop ready **20** (was 19) | the pop now waits in `insns()`; the push is ready at t+1, and Minor may commit it before the pop's issue in that same cycle; the 8 registers enter one a cycle from t+2, and each is visible in the output L+1 after it entered the EUP (FACT check: push 1→2, pop 2→21) |
-| the same, L=4 | "issue sfu_pop: 12 …" | "issue sfu_pop: 1 …"; pop commit **13**; push → pop ready **14** (was 13) | FACT check: pop 2→15 |
-| `tests/tpu/functional/run.sh:154` refused doubles | `tpu: vexp: an element of 64 bits is not supported`, exit 1 | same | FACT check |
-| `tests/tpu/functional/run.sh:165` overflow | `MVIN ERROR: …0xd0080000`, exit 200 | same (FACT check) | `fault(in, why, 200)` from `Misc::cycle`, the why returned by `Dma::mvin` inside `values()` |
-| `tests/tpu/functional/run.sh:105-107` eup, special, pack, unpack, dma, cross_lane… | values | same | values code unchanged; FACT check for the eup round trip, vexp and vlane_idx |
-
-The tpuv6e line at `:126-128` must be rewritten to pin the new issue line and the pop's commit line. The current test
-pins only issue lines, and the wait has moved from the issue to the commit.
-
-Docs to refresh (not tests):
-- `README.md:859-880` (DERIVED, push m1 then pop, L=10): `issue sfu_pop: 1 cycles after the last issue, … input queue
-  1, output queue 0` and `commit sfu_pop: 12 cycles after its issue`. The `sfu.hpp:54,67-92` line references go stale.
-- `README.md:921` quotes `in.require(...)`.
-
-## 7. Requests and notes for the framework / machine designs
-
-1. **R1 (done):** `Queue::configure(capacity, per_cycle)` (§4); `held_` deleted.
-2. **ENGINE.md correction (done):** `p_t = min(W, d − p_{t−1})`; depth 2W with limit W sustains W.
-3. **machine.hpp (trace designer):**
-   - `tpu::Component::trace_queues` must take `const vcix_insn &`, since the trace no longer has a `cp::Insn`.
-     Sfu overrides it with that signature, matching the stub in `units/check/machine.hpp`.
-   - Misc stays a plain `cp::Component`, so it prints nothing, as today.
-4. `Queue::available()` is now in the header; sfu_push does not need it (one row at a time while `!full()`).
-6. A memory trap inside Misc's DMA `values()` (an mvin or mvout to an untouched page) is restored by the framework
-   (ENGINE §5), so a retried transfer is neither repeated nor falsely stuck.
-5. **Spike progress rule:** no time-only wait in these units lives in a plain member. Every wait is a Pipeline, a Queue,
-   or a Port, so the motion counter is enough (FACT check: the stuck pop is reported, and the EUP drain is not judged
-   stuck).
+| what | number | test |
+|---|---|---|
+| `vexp` issued one a cycle, five of them | each commits 11 cycles after its issue (L = 10) | `tests/tpu/run.sh:47-52` |
+| a chain of the seven functions, each reading the last | next reader 11 after (5 with L = 4) | `tests/tpu/run.sh:54-66` |
+| `sfu_push` of 8 registers | commits 1 after its issue | `tests/tpuv6e/run.sh:149-156` |
+| its `sfu_pop`, issued the next cycle | commits 19 after its issue (13 with L = 4) | `tests/tpuv6e/run.sh:149-156` |
+| 8 Misc instructions | each commits 1 after its issue | `tests/tpu/run.sh:168-173` |
+| Misc per cycle | at most 2 (default), 3 with width 3 | `tests/tpu/run.sh:205-224` |
+| 1000 `vexp` | `SFU.instructions` 999 | `tests/tpu/ports.cc:192-203` |
+| 10 Misc instructions | 2 a cycle for 5 cycles, `MISC.instructions` 10 | `tests/tpu/ports.cc:227-250` |
+| refusals and the overflow exit | texts and exit codes above | `tests/tpu/functional/run.sh:156-168` |

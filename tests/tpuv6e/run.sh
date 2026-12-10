@@ -21,21 +21,21 @@ on_gem5() {
 said() {
   local line count=0
   for line in "${@:2}"; do
-    [ "$(grep -Fxc "[tpu] $line" "$BUILD/tpuv6e-$1.gem5.log")" = 1 ] && count=$((count + 1))
+    [ "$(grep -Fxc "[cp] $line" "$BUILD/tpuv6e-$1.gem5.log")" = 1 ] && count=$((count + 1))
   done
   echo $count
 }
 
-lines() { grep -c "^\[tpu\] $2 " "$BUILD/tpuv6e-$1.gem5.log"; }
+lines() { grep -c "^\[cp\] $2 " "$BUILD/tpuv6e-$1.gem5.log"; }
 
 # commits <run> [insn]: every commit as insn:cycles-after-its-issue, in commit order; of one instruction if named
 commits() {
-  sed -n "s/^\[tpu\] commit \(${2:-[a-z_]*}\): \([0-9]*\) cycles after its issue\$/\1:\2/p" "$BUILD/tpuv6e-$1.gem5.log" |
+  sed -n "s/^\[cp\] commit \(${2:-[a-z_]*}\): \([0-9]*\) cycles after its issue\$/\1:\2/p" "$BUILD/tpuv6e-$1.gem5.log" |
     tr '\n' ' ' | sed 's/ $//'
 }
 
-# unit_stat <run> <group> <counter>: the value of vcix.<group>.<counter> in the run's one dump
-unit_stat() { awk -v want=".vcix.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
+# unit_stat <run> <group> <counter>: the value of cp.<group>.<counter> in the run's one dump
+unit_stat() { awk -v want=".cp.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
 
 for program in mxu mxu_int8 mxu_rate mxu_arrays mxu_slots mxu_pops sfu scratchpad valu ../tpu/loads; do
   rv_program "$HERE/$program.S" "$BUILD/tpuv6e-${program##*/}" || { echo "FAIL  $program.S does not build"; exit 2; }
@@ -67,7 +67,7 @@ report "TPUV6E_MXU rows $(unit_stat mxu TPUV6E_MXU rows), rows_in_flight $(unit_
   "TPUV6E_MXU rows 8, rows_in_flight 120, active_cycles 18" \
   "gem5 reports the matrix unit's counters: the eight rows in at the matrix unit two a cycle, a word of two 15 cycles in the line, the line busy 4 + 15 - 1 cycles"
 
-printf 'tpu_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 16\n' > "$BUILD/tpuv6e-mxu-16.yml"
+printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 16\n' > "$BUILD/tpuv6e-mxu-16.yml"
 echo "-- matrix unit, 4 lanes, queues of 16: words of four int8 rows, tpu_mxu_int8_macs_per_pe 2 (the v6e's) and 1"
 on_gem5 mxu_int8 mxu_int8 "$BUILD/tpuv6e-mxu-16.yml"
 report "exit ${rc[mxu_int8]}, TPUV6E_MXU rows $(unit_stat mxu_int8 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_int8 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8 TPUV6E_MXU active_cycles)" \
@@ -88,14 +88,14 @@ on_gem5 mxu_rate mxu_rate "$BUILD/tpuv6e-mxu-16.yml"
 queues=$(grep -o "input queue [0-9]*" "$BUILD/tpuv6e-mxu_rate.gem5.log" | cut -d' ' -f3 | tr '\n' ' ')
 report "exit ${rc[mxu_rate]}, input queue at each issue ${queues% }" "exit 0, input queue at each issue 0 0 0 0 0 0 4 4 3 3 10 9 9 8 6 4" \
   "with queues of 16, a word a cycle enters; an issue's input queue is the rows held as it enters insns(): 0 until the singles' vmatmul is carried out, 4 then 3 as they leave one a cycle, 10 once the bfloat16's eight rows join the two singles left, and 9 9 8 6 4 as the six vpops enter while the line takes a word a cycle"
-pops=$(sed -n 's/^\[tpu\] issue vpop: \([0-9]*\) cycles after .*output queues \([0-9]*\) and \([0-9]*\)$/\1:\2\/\3/p' \
+pops=$(sed -n 's/^\[cp\] issue vpop: \([0-9]*\) cycles after .*output queues \([0-9]*\) and \([0-9]*\)$/\1:\2\/\3/p' \
   "$BUILD/tpuv6e-mxu_rate.gem5.log" | tr '\n' ' ')
 report "cycles after the last issue:output queues ${pops% }, commits $(commits mxu_rate vpop)" \
   "cycles after the last issue:output queues 1:0/0 1:0/0 0:0/0 1:0/0 1:0/0 1:0/0, commits vpop:18 vpop:18 vpop:19 vpop:19 vpop:19 vpop:19" \
   "the six vpops enter insns() before any row is out (output queues 0 and 0) and wait at the head: the four singles are out 4 + 15 + 1 cycles after their rows entered the queue, the bfloat16 words behind them in the line two rows a cycle, so the pops commit 18 to 19 cycles after their issues, each half's a cycle apart"
 
 echo "-- matrix unit, 4 lanes, tpu_mxu_units: 2: two arrays, each its own queues of 8 and line"
-printf 'tpu_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 8\ntpu_mxu_units: 2\n' > "$BUILD/tpuv6e-mxu-arrays.yml"
+printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 8\ntpu_mxu_units: 2\n' > "$BUILD/tpuv6e-mxu-arrays.yml"
 on_gem5 mxu_arrays mxu_arrays "$BUILD/tpuv6e-mxu-arrays.yml"
 arrays=$(said mxu_arrays "issue vmatmul: 1 cycles after the last issue, 1 in flight, array 0, input queue 0, output queues 0 and 0" \
   "issue vmatmul: 0 cycles after the last issue, 2 in flight, array 1, input queue 0, output queues 0 and 0" \
@@ -132,7 +132,7 @@ report "exit ${rc[mxu_slots-script]}, commits $(commits mxu_slots-script)" \
   "mxu_slots-script: on the v6e machine, whose CPU issues 12 a cycle, insns() takes three a cycle, so the inputs' vmatpreps, the first vmatmul and the first pop enter a cycle earlier and wait a cycle longer at the head; every instruction is carried out in the cycle it is on gem5_se.py, the pop and the vmatmul still in one"
 
 echo "-- matrix unit, 4 lanes, tpu_mxu_units: 2, queues of 4: two arrays' vpops share the pop port's rows"
-printf 'tpu_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 4\ntpu_mxu_units: 2\n' > "$BUILD/tpuv6e-mxu-pops.yml"
+printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 4\ntpu_mxu_units: 2\n' > "$BUILD/tpuv6e-mxu-pops.yml"
 on_gem5 mxu_pops mxu_pops "$BUILD/tpuv6e-mxu-pops.yml"
 pops=$(said mxu_pops "issue vmatmul: 0 cycles after the last issue, 1 in flight, array 1, input queue 0, output queues 0 and 0" \
   "issue vpop: 1 cycles after the last issue, 0 in flight, array 0, input queue 4, output queues 0 and 0" \
@@ -142,8 +142,8 @@ report "exit ${rc[mxu_pops]}, lines $pops of $(lines mxu_pops issue), commits $(
   "the two vmatmuls enter insns() in one cycle and are carried out together in the next (an MXU slot and an inputs' slot each); the two vpops enter in one cycle and wait at the head: each array's four rows are out 1 + 3 + 15 + 1 cycles after its vmatmul and the pop port takes four rows a cycle, so array 1's vpop commits a cycle behind array 0's"
 
 echo "-- special-function unit, 4 lanes: an EUP push of eight registers, then their pop"
-printf 'tpu_trace: 1\nvpu_num_lanes: 4\n' > "$BUILD/tpuv6e-sfu.yml"
-printf 'tpu_trace: 1\nvpu_num_lanes: 4\ntpu_sfu_latency_cycles: 4\n' > "$BUILD/tpuv6e-sfu-4.yml"
+printf 'cp_trace: 1\nvpu_num_lanes: 4\n' > "$BUILD/tpuv6e-sfu.yml"
+printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_sfu_latency_cycles: 4\n' > "$BUILD/tpuv6e-sfu-4.yml"
 on_gem5 sfu sfu "$BUILD/tpuv6e-sfu.yml"
 on_gem5 sfu-4 sfu "$BUILD/tpuv6e-sfu-4.yml"
 eup=$(said sfu "issue sfu_push: the first, input queue 0, output queue 0" \
