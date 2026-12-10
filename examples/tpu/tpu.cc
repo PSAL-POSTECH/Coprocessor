@@ -1,5 +1,6 @@
-// Example: a TPU's units as one model, libtpu.so; each call goes to the unit that owns the instruction.
-#include "vcix_cp_base.hpp"
+// Example: a TPU's units as one model, libtpu.so; each call goes to the unit that owns the
+// instruction.
+#include "cp.hpp"
 
 #include "machine.hpp"
 #include "misc.hpp"
@@ -10,18 +11,18 @@
 
 namespace {
 
-class Tpu final : public tpu::Coprocessor {
+class Tpu final : public cp::Model {
  public:
-  const char *name() const override { return "tpu"; }
+  Tpu() : cp::Model("tpu") {}
 
  private:
-  tpu::Sfu sfu_{*this, "SFU"};
-  tpu::Misc misc_{*this, "MISC"};
+  tpu::Sfu      sfu_{*this, "SFU"};
+  tpu::Misc     misc_{*this, "MISC"};
   tpu::Systolic systolic_{*this, "SYSTOLIC"};
-  tpu::Xlu xlu_{*this, "XLU"};
-  tpu::Msa msa_{*this, "MSA"};
+  tpu::Xlu      xlu_{*this, "XLU"};
+  tpu::Msa      msa_{*this, "MSA"};
 };
 
 }
 
-VCIX_CP_REGISTER(Tpu)
+CP_REGISTER_MODEL(Tpu)

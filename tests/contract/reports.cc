@@ -2,27 +2,27 @@
 #include <cinttypes>
 #include <cstdio>
 
-#include "vcix_cp_base.hpp"
+#include "plain_model.hpp"
 
 extern "C" __attribute__((noinline)) uint32_t f16_to_f32(uint16_t) { return 0x0badc0de; }
 
 namespace {
 
 using namespace cp;
-using Insn = vcix_insn;
+using Insn = cp_insn;
 
 constexpr const char *KEYS[] = {"plain",        "quoted",     "empty",        "tilde",  "null_word", "quoted_empty",
                                 "quoted_null",  "quoted_tilde", "leading_zero", "spaced", "nested",    "listed",
                                 "not_in_the_file"};
 
-class Reports : public Model {
+class Reports : public cp_test::PlainModel {
  public:
   const char *name() const override { return "reports"; }
-  std::vector<Encoding> owns() const override {
+  std::vector<Encoding> encodings() const override {
     return {{0x0600405B, 0xFE00707F, "owned"}, {0x0E00405B, 0xFE00707F, "base"}};
   }
 
-  void configure(const Config &config) override {
+  void configure(const Params &config) override {
     for (const char *key : KEYS) {
       const char *value = config.get(key);
       if (value) printf("[config] %s = <%s>\n", key, value);
@@ -35,9 +35,9 @@ class Reports : public Model {
     base_ = config.hex("base", 0x1000);
   }
 
-  void execute(const Host &host, const Insn &insn) override {
+  void execute(const ExecContext &ctx, const Insn &insn) override {
     report("execute", insn);
-    printf("[host] frm %" PRIu64 "\n", host.csr(0x002));
+    printf("[host] frm %" PRIu64 "\n", ctx.read_csr(0x002));
     fflush(stdout);
   }
   bool can_accept(const Insn &insn, Cycle) const override {
@@ -68,4 +68,4 @@ class Reports : public Model {
 
 }  // namespace
 
-VCIX_CP_REGISTER(Reports)
+CP_REGISTER_MODEL(Reports)

@@ -14,7 +14,7 @@ Labels: **FACT** = read in the repo (`file:line`) or measured in my throwaway bu
   - `cpdesign/units/examples/tpu/systolic.hpp` (285 lines; old: 202)
 - Throwaway checks in `cpdesign/units/check-cs/`, rebuilt against the revised design headers in `cpdesign/verify/cs/`
   (every result below was re-run there, and equals the first run). Nothing in the repo was edited. All of this is FACT:
-  - **Build.** `libcs_systolic.so` (a `tpu::Coprocessor` holding only `Systolic "SYSTOLIC"`). It
+  - **Build.** `libcs_systolic.so` (a `cp::Model` holding only `Systolic "SYSTOLIC"`). It
     is built with `g++ -std=c++17 -Wall -Wextra -Werror` against the two design headers (`vcix_cp.hpp.design`,
     `vcix_cp_base.hpp.design`) and `check-cs/machine.hpp`, a stub of ENGINE.md §7.
   - **Run against the repo's built binaries.** `build/rtl_stall` and `build/timing_probe`, with
@@ -35,7 +35,7 @@ Labels: **FACT** = read in the repo (`file:line`) or measured in my throwaway bu
 
 The component has two modes, selected by `tpu_systolic_command_queue`. Both are FACT for the old semantics:
 
-- **0, the golden default.** Old: every step happened at issue (`systolic.hpp:59-60`, the ConfigError text).
+- **0, the golden default.** Old: every step happened at issue (`systolic.hpp:59-60`, the ParamError text).
   - New: the head of `insns()` (default `(2, 1)`) does the whole instruction in one cycle, or waits.
 - **N > 0, systolic.sv's mode.** New: `insns()` is the wrapper's pending skid, gated by `valid()`.
   - `commands_` is systolic.sv's command queue of N (`c_count != 2`).
@@ -57,10 +57,10 @@ The component has two modes, selected by `tpu_systolic_command_queue`. Both are 
 
 ### Per instruction (head work)
 
-- **input push.** As it reaches the head of `insns()` (`wrong()`), it is a `fault()` if a vl>0 format names no
+- **input push.** As it reaches the head of `insns()` (`wrong()`), it is a `fail()` if a vl>0 format names no
   element, and before any weight push of a beat or more (`weighted_`).
   - It moves `n = min(vl − done, in_.available(), input_.available())` rows into `input_queue`. Each row's values
-    are made on Spike with `values()`.
+    are made on Spike with `functional()`.
   - Golden: all vl rows or none.
   - Golden rows carry the last `landed_` weights (a shared_ptr, never changed). RTL rows carry the advance they
     entered at, and stage k meets the weights held at advance `entered + k` (`met()`).
@@ -70,12 +70,12 @@ The component has two modes, selected by `tpu_systolic_command_queue`. Both are 
     (`systolic.sv:56`).
   - It moves `n = min(vl − done, in_.available())` beats. Spike stores them in `landing_`, and they land next cycle.
   - It is `complete()`d at vl.
-- **pop.** At the head (`wrong()`), a format that names no element (vl 0 included) and a pop to bf16 are a `fault()`.
+- **pop.** At the head (`wrong()`), a format that names no element (vl 0 included) and a pop to bf16 are a `fail()`.
   - It takes `n = min(vl − done, pop_.available(), output_.length())` rows. On Spike each row is written to element i
     of vd.
   - Golden: all vl rows or none.
   - It is `complete()`d at vl. Asking more rows than the unit holds anywhere (input queue empty, array idle, fewer
-    than `vl − done` in the output queue: nothing behind it can add rows) is a `fault()`,
+    than `vl − done` in the output queue: nothing behind it can add rows) is a `fail()`,
     `systolic pop: %u elements asked, %llu computed` with `done_ + output_queue.size()`, old `got`.
 - **Row path.** input_queue → array (Pipeline, latency 2·lanes−1, interval 1) → output_queue; `sum()` runs a row's
   stages as it leaves the array.
@@ -105,7 +105,7 @@ The component has two modes, selected by `tpu_systolic_command_queue`. Both are 
 
 ### Preserved
 
-- **Config keys, defaults and ConfigError texts**, verbatim: `vpu_num_lanes`, `tpu_systolic_queue_entries`,
+- **Config keys, defaults and ParamError texts**, verbatim: `vpu_num_lanes`, `tpu_systolic_queue_entries`,
   `_command_queue`, `_in_rows_per_cycle` (default UNLIMITED), `_pop_rows_per_cycle` (default entries) and
   `_weight_waits`. Also the "is no queue: …" rule. FACT: same code.
 - **Values.** FACT in fakespike, byte for byte:
@@ -118,16 +118,16 @@ The component has two modes, selected by `tpu_systolic_command_queue`. Both are 
   - `systolic: format 3 names no element of 8 bits`,
   - `systolic pop: a pop to bfloat16 is not modeled`,
   - `systolic: format 1 names no element of 32 bits`,
-  - the framework's `vcix_cp: systolic input push waits, and nothing in its unit moves any more…` when the queues are
+  - the framework's `cp: systolic input push waits, and nothing in its unit moves any more…` when the queues are
     full.
 
-  These are `tests/tpu/functional/run.sh:155-159`. They are `fault(insn, why, exit_code = 1)`s at the head (`wrong()`,
+  These are `tests/tpu/functional/run.sh:155-159`. They are `fail(insn, why, exit_code = 1)`s at the head (`wrong()`,
   in the old order, and the pop's rows check in `work()`); `valid()` keeps only the RTL mode's skid rule (flow control
   only). The full-queue case has no fault, so the framework's generic message stays.
 - **Spike motion.** Every wait is a pipeline aging, a queue push or pop, or a port utilize. So no rule-of-ENGINE §5
   escape hatch is needed (DERIVED; decision 3 keeps the rule).
 - **Trace.** `trace_queues` prints `, input queue N, output queue M` from `input_.size()` and `output_.size()`. Old: all
-  rows of both, since every arrival is SEEN by issue time (`vcix_cp.hpp:407-411`). It derives from `tpu::Component`,
+  rows of both, since every arrival is SEEN by issue time (`vcix_cp.hpp:407-411`). It derives from `cp::Unit`,
   with ENGINE §7's signature `const vcix_insn &`, as the sfu design does.
 - **Stats.** `SYSTOLIC.rows` (capacity 1): rows into the array; `SYSTOLIC.rows_in_flight`: rows in the stages per
   cycle (FACT: ports.cc one_row gives rows 1, capacity 1, rows_in_flight 7, committed 1).
@@ -153,7 +153,7 @@ vcix.SYSTOLIC.rows_in_flight         84   # 12 rows x 7 stages
 |---|---|---|---|
 | `tests/rtl/run.sh:67-71` rtl_stall, ready cycles | 6, 70, 79, 82, 85, 94, 158 | **6, 70, 79, 82, 85, 94, 158 (run)**, 7 PASS | the RTL keys path is the RTL plus the wrapper, and no bubble freeze occurs in that program (see R2) |
 | `tests/rtl/run.sh:42-66` values vs rtl_systolic / nowait | same, differs, same | **same, differs, same (derived; fakespike byte-equal run)** | golden snapshots weights; RTL mode lands beats at the edge |
-| `tests/tpu/functional` systolic sha and refusals `:157-161` | match | **match (derived; fakespike run)** | values code unchanged; refusals via `fault()` at the head |
+| `tests/tpu/functional` systolic sha and refusals `:157-161` | match | **match (derived; fakespike run)** | values code unchanged; refusals via `fail()` at the head |
 | `tests/tpu/run.sh:73-77` systolic_full: pop delay | `pop: 11 cycles after the last issue, 0 in flight, input queue 0, output queue 4`; lines 3 | **`pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0`, then `commit systolic pop: 12 cycles after its issue` (derived, driver run)**; lines 2 | a pop is accepted into `insns()` and waits at its head (decision 3); rows enter one cycle later (head at t+1) |
 | `tests/tpu/run.sh:79-88` systolic_stream | iq 0, iq 1..6, then `2 cycles…0 in flight, input queue 6, output queue 1/3/5`; 10 of 11 | **iq 0; iq 2..7 (`1 cycles…0 in flight`); `1 cycles…1 in flight, input queue 6, output queue 0`; `2 cycles…1 in flight, input queue 6, output queue 1`; `…output queue 3`** (derived, driver run); the old list matches 6 of 11, the new list 10 of 11 | the queue counts are read after the head moved the previous push's rows; a waiting push is in flight |
 | `tests/tpu/run.sh:90-95` systolic_full, output full | 3 of 11; third `weight push … input queue 0, output queue 5` | **2 of 11 with the old text**; the new third line is `weight push: 1 cycles … input queue 1, output queue 4` (derived, driver run) | the pop of 4 takes its rows at the head one cycle after issue; the array refills next cycle |
@@ -179,7 +179,7 @@ All of these are consequences of decisions 3 and 5, now final (DESIGN.md §8).
 
 - **A pop is no longer refused for missing rows.** gem5 issues it at once, and it waits at the head of `insns()`,
   blocking later SYSTOLIC instructions in order. The old `can_accept` acted as a scoreboard.
-  - A pop that can never fill is a `fault()` with the same message: Spike exits 1 as its execute returns, gem5 as it
+  - A pop that can never fill is a `fail()` with the same message: Spike exits 1 as its execute returns, gem5 as it
     commits (`verify/cs/timing` fewer_pushed: `1 1`, then the third pop's commit exits 1).
   - This is the cause of the continuous, fewer_pushed and interleaved changes.
 - **Golden accepts one SYSTOLIC instruction a cycle**, as the old `issue` port did, now through `insns()`'s per-cycle
@@ -190,7 +190,7 @@ All of these are consequences of decisions 3 and 5, now final (DESIGN.md §8).
 
 ## 4. Requests to the framework (status)
 
-- **R1. Spike trap safety: done** (ENGINE §5). `export_model`'s execute restores the model when a `values()` throws,
+- **R1. Spike trap safety: done** (ENGINE §5). `export_descriptor`'s execute restores the model when a `functional()` throws,
   so a retried instruction runs once from the saved model (FACT `verify/probe2`).
 - **R2. `Pipeline::hold()`: closed, not added** (DESIGN.md §8 decision 1). systolic.sv freezes the whole array while
   `output_queue` is full, bubbles included (FACT `systolic.sv:67,122-134`). A MinorFU pipeline stops only on a finished

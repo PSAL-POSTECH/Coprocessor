@@ -1,4 +1,4 @@
-// Checks made on the tables themselves, with no simulator. Usage: direct <directory of the model libraries>
+// Checks made on the descriptors themselves, with no simulator. Usage: direct <directory of the model libraries>
 #include <dlfcn.h>
 
 #include <cstdio>
@@ -15,9 +15,9 @@ using Description = std::map<std::string, std::string>;
 
 std::string directory;
 int failed = 0;
-vcix_id_t next_id = 1;
-const vcix_insn owned = {0x062541db, 8, 32, 0};
-const vcix_insn base = {0x0e2541db, 8, 32, 0};
+cp_id_t next_id = 1;
+const cp_insn owned = {0x062541db, 8, 32, 0};
+const cp_insn base = {0x0e2541db, 8, 32, 0};
 
 void expect(bool ok, const std::string &what) {
   printf("%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
@@ -25,19 +25,19 @@ void expect(bool ok, const std::string &what) {
   if (!ok) failed = 1;
 }
 
-const vcix_model *table(const std::string &library) {
+const cp_descriptor *descriptor(const std::string &library) {
   const std::string path = directory + "/lib" + library + ".so";
   void *lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  void *entry = lib ? dlsym(lib, "coprocessor_model") : nullptr;
+  void *entry = lib ? dlsym(lib, "cp_get_descriptor") : nullptr;
   if (!entry) {
     fprintf(stderr, "%s: %s\n", path.c_str(), dlerror());
     exit(2);
   }
-  return reinterpret_cast<const vcix_model *(*)()>(entry)();
+  return reinterpret_cast<const cp_descriptor *(*)()>(entry)();
 }
 
-void *create(const vcix_model *m, const Description &description, char *error, size_t error_size) {
-  const vcix_config config = {const_cast<Description *>(&description), [](void *ctx, const char *key) -> const char * {
+void *create(const cp_descriptor *m, const Description &description, char *error, size_t error_size) {
+  const cp_params config = {const_cast<Description *>(&description), [](void *ctx, const char *key) -> const char * {
                                 const Description &d = *static_cast<const Description *>(ctx);
                                 const auto found = d.find(key);
                                 return found == d.end() ? nullptr : found->second.c_str();
@@ -45,31 +45,45 @@ void *create(const vcix_model *m, const Description &description, char *error, s
   return m->create(&config, error, error_size);
 }
 
-vcix_cycle_t answer(const vcix_model *m, void *self, const vcix_insn &insn) {
-  const vcix_id_t id = next_id++;
-  const vcix_cycle_t cycles = m->issue(self, &insn, id, 0);
+cp_cycle_t answer(const cp_descriptor *m, void *self, const cp_insn &insn) {
+  const cp_id_t id = next_id++;
+  const cp_cycle_t cycles = m->issue(self, &insn, id, 0);
   m->squash(self, id, 0);
   return cycles;
 }
 
-void commit_one(const vcix_model *m, void *self) {
-  const vcix_id_t id = next_id++;
+void commit_one(const cp_descriptor *m, void *self) {
+  const cp_id_t id = next_id++;
   m->issue(self, &owned, id, 0);
   m->commit(self, &owned, id, 0);
 }
 
+bool accepts(const cp_descriptor *m, void *self, uint32_t which) {
+  const cp_insn insn = {0x5Bu | (which << 26), 8, 32, 0};
+  return m->can_accept(self, &insn, 0);
+}
+
+bool issued_unknown(const cp_descriptor *m, void *self, uint32_t which) {
+  const cp_insn insn = {0x5Bu | (which << 26), 8, 32, 0};
+  const cp_id_t id = next_id++;
+  const bool unknown = m->issue(self, &insn, id, 0) == CP_LATENCY_UNKNOWN;
+  m->squash(self, id, 0);
+  return unknown;
+}
+
 void two_libraries(const std::string &name, const char *built) {
-  const vcix_model *first = table(name + "_1"), *second = table(name + "_2");
+  const cp_descriptor *first = descriptor(name + "_1"), *second = descriptor(name + "_2");
   char error[64] = "";
   void *one = create(first, {}, error, sizeof error), *two = create(second, {}, error, sizeof error);
   expect(first != second && one && two && one != two && strcmp(first->name, "first") == 0 &&
              strcmp(second->name, "second") == 0 && first->encodings[0].match != second->encodings[0].match &&
-             answer(first, one, owned) == 1 && answer(second, two, owned) == 2,
-         std::string("two libraries with a class of one name, built ") + built + ", have each its own table and model");
+             accepts(first, one, 1) && !accepts(first, one, 2) && accepts(second, two, 2) && !accepts(second, two, 1) &&
+             issued_unknown(first, one, 1) && issued_unknown(second, two, 2),
+         std::string("two libraries with a class of one name, built ") + built + ", have each its own descriptor and model");
 }
 
 void instances() {
-  const vcix_model *m = table("reports");
+  const cp_descriptor *m = descriptor("reports");
   char error[64] = "";
   void *one = create(m, {}, error, sizeof error), *two = create(m, {}, error, sizeof error);
   if (!one || !two) return;
@@ -115,7 +129,7 @@ const Number NUMBERS[] = {
 };
 
 void numbers() {
-  const vcix_model *m = table("reports");
+  const cp_descriptor *m = descriptor("reports");
   unsigned wrong = 0;
   for (const Number &n : NUMBERS) {
     const std::string written = n.written ? n.written : "";
@@ -128,7 +142,7 @@ void numbers() {
     wrong += !ok;
     if (self) m->destroy(self);
   }
-  expect(!wrong, "Config::uint and Config::hex read a number as written, the fallback when absent, or say why not");
+  expect(!wrong, "Params::uint and Params::hex read a number as written, the fallback when absent, or say why not");
   char small[16];
   memset(small, '#', sizeof small);
   void *self = create(m, {{"latency", "abc"}}, small, 8);

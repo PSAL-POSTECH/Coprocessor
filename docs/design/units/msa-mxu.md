@@ -18,10 +18,10 @@ Labels:
 | `examples/tpuv3/README.md`, `examples/tpuv6e/README.md` | **not rewritten here**. §9 lists the sections that change. |
 | `check-msa-mxu/` (next to `units/`) | the throwaway checks: `harness.cc`, `squash.cc`, `ports_msa.cc`, `liststats.cc`; rebuilt against the revised design headers in `verify/mm/` (all numbers below are from that rebuild) |
 
-Both headers include `machine.hpp`. They use the new `tpu::Component`, whose
+Both headers include `machine.hpp`. They use the new `cp::Unit`, whose
 `trace_queues(const vcix_insn &)` is declared in `units/examples/tpu/machine.hpp`, written by the
-machine design. The repo's Msa is a plain `cp::Component` (FACT `examples/tpu/msa.hpp:17`). In this design it
-becomes a `tpu::Component`, so the machine's one-pipeline fallback can go (ENGINE §7).
+machine design. The repo's Msa is a plain `cp::Unit` (FACT `examples/tpu/msa.hpp:17`). In this design it
+becomes a `cp::Unit`, so the machine's one-pipeline fallback can go (ENGINE §7).
 
 ## 2. Design choices (OPINION, each needed to keep a behaviour)
 
@@ -40,7 +40,7 @@ becomes a `tpu::Component`, so the machine's one-pipeline fallback can go (ENGIN
 2. **Every check runs at the head.** One function per unit (`Mxu::carried(insn, why)`, `Msa::refusal(insn)`) holds
    every check in today's order: fields and configuration (sew, format, array index, `[4:3]`, `[2]`, registers, the
    msa column shift), then the array's state (held halves, held rows, pushed, latched, the msa's packing against
-   `format_`). The first that fails is a `fault(insn, message(...))` (signature `fault(insn, why, exit_code = 1)`) with
+   `format_`). The first that fails is a `fail(insn, message(...))` (signature `fail(insn, why, exit_code = 1)`) with
    today's text: Spike exits 1 as the instruction's execute returns, gem5 as it commits. `valid()` is not overridden
    (flow control only).
 
@@ -61,7 +61,7 @@ becomes a `tpu::Component`, so the machine's one-pipeline fallback can go (ENGIN
      DESIGN.md §8 decision 1 (final) adds no `Pipeline::hold`: the MSA takes the MinorFU rule. No test pins MSA's
      full-queue timing exactly. `more_pushed(MSA)` still passes, stopping after 11 rounds instead of 10 (DERIVED).
 5. **Values** are computed where today computes them. An entering row's outputs are made when the row is pushed into
-   the input queue (FACT `mxu.hpp:154-155`, `msa.hpp:56`), now inside `values()`. A latch is applied before the
+   the input queue (FACT `mxu.hpp:154-155`, `msa.hpp:56`), now inside `functional()`. A latch is applied before the
    vmatmul's rows (FACT: `on_issue` runs inside the handler, before `Instr::issue` moves the rows,
    `vcix_cp.hpp:630-637, 750-753`).
 
@@ -160,14 +160,14 @@ Latency from issue at t, with nothing ahead (DERIVED):
    line idle: nothing behind it can add rows) faults with `… rows asked … computed` and the rows its output queue
    holds. That is today's "receive from a drained pipeline" (FACT `vcix_cp.hpp:1002, 1058-1069`). A pop whose rows
    are still in flight waits.
-3. Otherwise nothing faults, and the generic `vcix_cp: X waits, …` message follows. Example: a vpop of more than
+3. Otherwise nothing faults, and the generic `cp: X waits, …` message follows. Example: a vpop of more than
    the queue holds, whose line stalls; a vmatmul of more rows than the input queue has entries.
 
 ## 5. Kept behaviours
 
 - **Config keys and their meaning:** `vpu_num_lanes`, `tpu_mxu_queue_entries`, `tpu_mxu_delay_cycles`,
   `tpu_mxu_units`, `tpu_mxu_bound_to_lanes`, `tpu_systolic_queue_entries`. Each has the same check and the same
-  `ConfigError` text (FACT: copied from `mxu.hpp:45-59`, `msa.hpp:33-37`). The queue key sizes the input queue
+  `ParamError` text (FACT: copied from `mxu.hpp:45-59`, `msa.hpp:33-37`). The queue key sizes the input queue
   and each output queue in rows, as today's slots did.
 - **Encodings and names:** unchanged.
 - **Spike values:** identical. FACT, by register-file hash, old model vs new on the same programs: tpuv3 mxu.S and
@@ -187,7 +187,7 @@ Latency from issue at t, with nothing ahead (DERIVED):
 | `tpu: vmatmul: no weights were latched before it, and it does not latch` | :52 | `carried`, `fault` |
 | `tpu: vmatpush: field 3 names no half of the depth: [4:3] is 1 or 2` | :53 | `carried`, `fault` |
 | `tpu: vmatpush: [4:3] 3 is the v6e's vmatpush3, which is not modelled` | :54 | `carried`, `fault` |
-| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | :55, :56 | framework: the held vmatprep waits, no fault |
+| `cp: vmatprep waits, and nothing in its unit moves any more` | :55, :56 | framework: the held vmatprep waits, no fault |
 | `tpu: vmatprep: format 2 names nothing a word holds` | :57 | `carried`, `fault` |
 | `tpu: vmatpush: its elements are words of 32 bits, not of 16` | :58 | `carried`, `fault` |
 | `tpu: vpop: array 1, and the machine has 1 (tpu_mxu_units)` | :59 | `carried`, `fault` |

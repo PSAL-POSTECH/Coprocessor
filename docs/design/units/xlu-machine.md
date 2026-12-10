@@ -1,4 +1,4 @@
-# Units xlu + machine: tpu::Xlu, the [tpu] trace, tpu.cc on the cycle()-function framework
+# Units xlu + machine: tpu::Xlu, the [cp] trace, tpu.cc on the cycle()-function framework
 
 Labels: **FACT** = read in the repo (`file:line`, branch `cp-component`) or produced by my throwaway check;
 **DERIVED** = worked out by hand from the rules in `ENGINE.md`; **OPINION** = judgement or proposal.
@@ -15,7 +15,7 @@ Files written (nothing in the repo was edited):
   - a `cp::Instance` stats dump and a squash run;
   - Spike `execute` with a fake 4-lane host.
 
-## 1. Component structure
+## 1. Unit structure
 
 All seven members are copyable plain data (deques and vectors of values, no pointers). FACT (check): a wrong-path
 push issued at 18 and squashed at 22 leaves every statistic the same as a run without it.
@@ -75,9 +75,9 @@ today's unlimited buffers (`Stall::WHEN_OUTPUT_FULL` with depth `UNLIMITED`, FAC
 
 - **xlu_push** (field [4:3] not 3) and **xlu_push_reduce**:
   - Accept: always (`valid()` is not overridden). Fold fields above 4 and bf16 folds other than max/min are a
-    `fault()` as the instruction reaches the head (`fields()`).
+    `fail()` as the instruction reaches the head (`fields()`).
   - At the head it waits while `queue_.available() < vl`. A push `fits()` refuses, on a tile of another kind or width
-    or on more than 65535 elements held, is a `fault()`: no pop can come before it to empty the tile.
+    or on more than 65535 elements held, is a `fail()`: no pop can come before it to empty the tile.
   - Then it spends 1 `issue_`. If a fold's or an exchange's result is left over (`left_ && !keep_`), it drops it by
     popping every `out_` row.
   - It updates `box_`, takes the set pattern (Spike), and pushes vl `Element` rows of `gcd(vl, width)` groups into
@@ -86,12 +86,12 @@ today's unlimited buffers (`Stall::WHEN_OUTPUT_FULL` with depth `UNLIMITED`, FAC
   - The rows then pass `queue_ -> stages_|moves_ -> buffer_` as in the diagram.
 - **xlu_push with field [4:3] = 3** (load the "after" pattern): no wait beyond order. It spends 1 `issue_`, adds vl
   to `box_.after_entries`, loads the pattern from rs2 on Spike, and completes.
-- **xlu_set_pattern**: elements other than 32 bits are a `fault()` at the head. Else it spends 1 `issue_`, sets
+- **xlu_set_pattern**: elements other than 32 bits are a `fail()` at the head. Else it spends 1 `issue_`, sets
   `pattern_width_` and loads `pattern_` on Spike, and completes.
 - **xlu_pop**:
   - Start (needs 1 `issue_`): it is a first pop when `left_ == 0`, with `pushed = box_.elements` and
     `out = pushed`, or `vpu_num_lanes` for an exchange.
-  - A first pop with an ARBITRARY shuffle and too few pattern entries is a `fault(in, why, 201)`: `patterned()`
+  - A first pop with an ARBITRARY shuffle and too few pattern entries is a `fail(in, why, 201)`: `patterned()`
     returns the why (the entry counts `box_.before_entries` / `after_entries` are plain members, counted on both
     hosts), so Spike exits 201 as the pop's execute returns and gem5 as the pop commits, where it waited for good
     before. Same text as the old direct `std::exit(201)`.
@@ -101,23 +101,23 @@ today's unlimited buffers (`Stall::WHEN_OUTPUT_FULL` with depth `UNLIMITED`, FAC
     `transform()` on Spike, and issues one `Result{out}` into `line_`.
   - Every pop then waits for `line_.idle()` and `out_.length() >= vl`, takes vl rows (writes vd on Spike) and
     completes. Once the line is idle and `out_` holds fewer than vl slots, nothing can add any (a push behind it
-    waits): a `fault()`.
+    waits): a `fail()`.
 
-Faults and refusals (FACT: check run on Spike with the fake host, exit codes as shown; a `fault()` exits with its
+Faults and refusals (FACT: check run on Spike with the fake host, exit codes as shown; a `fail()` exits with its
 exit code, 1 unless given, on Spike as the execute returns, on gem5 as the instruction commits):
 
 | case | where | message (verbatim) | exit |
 |---|---|---|---|
-| fold > 4 | head `fields()` -> `fault()` | `tpu: xlu push_reduce: fold %u, which is none of max (0), sum (1), min (2), argmax (3), argmin (4)` | 1 |
-| bf16 sum/argmax/argmin | head `fields()` -> `fault()` | `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16` (check: exit 1) | 1 |
-| set_pattern not e32 | head `fields()` -> `fault()` | `tpu: xlu set_pattern: lane numbers are words of 32 bits, not of 16` (check: exit 1) | 1 |
-| mixed tile kind | head `fits()` -> `fault()` | `tpu: xlu push: a tile of one kind takes a push of another (fold %u, or another width)` (check: exit 1) | 1 |
-| 65535 held | head `fits()` -> `fault()` | `tpu: xlu push: %llu elements held, and a result holds at most 65535; a pop must take them first` (DERIVED, not run) | 1 |
-| pattern missing | head `patterned()` -> `fault(in, why, 201)` | `XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)` (check: exit 201 on Spike; gem5 stand-in: ready, commit exits 201) | 201 |
-| pop of more than left | started pop, line idle -> `fault()` | `tpu: xlu pop: 8 elements asked, 3 left` (check: exit 1). "left" = `out_.size()` | 1 |
-| anything else stuck | framework | `vcix_cp: xlu_... waits, and nothing in its unit moves any more: ...` | 1 |
+| fold > 4 | head `fields()` -> `fail()` | `tpu: xlu push_reduce: fold %u, which is none of max (0), sum (1), min (2), argmax (3), argmin (4)` | 1 |
+| bf16 sum/argmax/argmin | head `fields()` -> `fail()` | `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16` (check: exit 1) | 1 |
+| set_pattern not e32 | head `fields()` -> `fail()` | `tpu: xlu set_pattern: lane numbers are words of 32 bits, not of 16` (check: exit 1) | 1 |
+| mixed tile kind | head `fits()` -> `fail()` | `tpu: xlu push: a tile of one kind takes a push of another (fold %u, or another width)` (check: exit 1) | 1 |
+| 65535 held | head `fits()` -> `fail()` | `tpu: xlu push: %llu elements held, and a result holds at most 65535; a pop must take them first` (DERIVED, not run) | 1 |
+| pattern missing | head `patterned()` -> `fail(in, why, 201)` | `XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)` (check: exit 201 on Spike; gem5 stand-in: ready, commit exits 201) | 201 |
+| pop of more than left | started pop, line idle -> `fail()` | `tpu: xlu pop: 8 elements asked, 3 left` (check: exit 1). "left" = `out_.size()` | 1 |
+| anything else stuck | framework | `cp: xlu_... waits, and nothing in its unit moves any more: ...` | 1 |
 
-All configuration keys, defaults and `ConfigError` texts are kept verbatim (FACT: compare `configure` with
+All configuration keys, defaults and `ParamError` texts are kept verbatim (FACT: compare `configure` with
 `examples/tpu/xlu.hpp:71-99`). `tpu_xlu_issue_per_cycle` W is again the accepts a cycle (`insns().configure(2W, W)`)
 and the width of `issue_` (starts a cycle at the head).
 
@@ -138,11 +138,11 @@ These are the README's tables (`examples/tpu/README.md` "What it computes" / "Fo
 
 machine.hpp changes, FACT against `examples/tpu/machine.hpp`:
 - `using Insn = vcix_insn` (was `cp::Insn`, now `vcix_insn` plus an id).
-- `tpu::Component::trace_queues(const vcix_insn &)` (was `const cp::Insn &`). **Every other tpu::Component
+- `cp::Unit::trace_queues(const vcix_insn &)` (was `const cp::Insn &`). **Every other cp::Unit
   (sfu, mxu, and systolic/msa if they become one) must change its override signature.**
-- The owner is found with `dynamic_cast<const Component *>(owner(insn))`, the framework's protected `owner()`, in
+- The owner is found with `dynamic_cast<const Unit *>(decode(insn))`, the framework's protected `decode()`, in
   place of `with_owner`.
-- The one-pipeline fallback (`machine.hpp:51-60`, `each_pipeline`) is deleted. A plain `cp::Component` adds nothing
+- The one-pipeline fallback (`machine.hpp:51-60`, `each_pipeline`) is deleted. A plain `cp::Unit` adds nothing
   to the issue line.
 - The commit line, `replaying()`, `in_flight_` and `reset()` are unchanged.
 - Spike never prints, because the framework's execute calls the non-virtual base methods.
@@ -162,7 +162,7 @@ vcix.XLU.elements_in_flight   60  # 20 x 3: elements in the stages, summed over 
 ```
 
 - `elements` counts the elements entering the stages (FACT check: `sfu_and_xlu` gives 5, and `elements_in_flight` 15).
-- `issue` is a `Port` that limits the starts a cycle; no port, queue or pipeline is a statistic.
+- `issue` is a `Width` that limits the starts a cycle; no port, queue or pipeline is a statistic.
 
 ## 5. Re-baselined tests
 
@@ -206,7 +206,7 @@ xlu timing section (`examples/tpu/README.md:626-696`) must be regenerated.
 - **Refusals move from accept to the head**: wrong fields, mixed kind, 65535 held, a pop of more than is left. Today
   they were `require`s at `can_accept` (FACT `xlu.hpp:118,126,320`). Now the head of `insns()` faults them: Spike
   prints the same message, and gem5 prints it and exits 1 as the instruction commits instead of hanging. The missing
-  pattern goes the same way with its own code: `fault(in, why, 201)`, exit 201 on both hosts (gem5 no longer hangs).
+  pattern goes the same way with its own code: `fail(in, why, 201)`, exit 201 on both hosts (gem5 no longer hangs).
 - **Strict program order inside the unit.**
   - Today on gem5, a `set_pattern` or a load push could be accepted while a pop waited in `pops_` (FACT
     `xlu.hpp:114,122`: only non-load pushes required `pops_.idle()`). The load could even change that pop's

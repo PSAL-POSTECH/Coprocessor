@@ -49,9 +49,9 @@ cmp "$REPO/include/coprocessor.h" "$SPIKE_ROOT/riscv/coprocessor.h" > "$log" 2>&
 ended 0
 verdict "Spike's copy of coprocessor.h, in $SPIKE_ROOT/riscv, is this repository's"
 log="$BUILD/header-qemu.log"
-"${CC:-cc}" -fsyntax-only -I"$REPO/include" -DQEMU_HEADER="\"$QEMU_ROOT/target/riscv/coprocessor.h\"" "$HERE/qemu_header.c" > "$log" 2>&1; rc=$?
+cmp "$REPO/include/coprocessor.h" "$QEMU_ROOT/target/riscv/coprocessor.h" > "$log" 2>&1; rc=$?
 ended 0
-verdict "QEMU's coprocessor.h, in $QEMU_ROOT/target/riscv, is a layout-equal prefix of this repository's"
+verdict "QEMU's copy of coprocessor.h, in $QEMU_ROOT/target/riscv, is this repository's"
 
 echo "-- ownership"
 for sim in spike gem5 qemu; do
@@ -122,7 +122,7 @@ part + "-cpu"
 part 0 "[model] "
 verdict "qemu refuses -cpu beside a machine description"
 
-echo "-- model table and instances"
+echo "-- model descriptor and instances"
 log="$BUILD/direct.log"
 "$BUILD/direct" "$BUILD" > "$log" 2>&1; rc=$?
 grep -E '^(PASS|FAIL)  ' "$log"
@@ -141,26 +141,32 @@ grep -E '^(PASS|FAIL)  ' "$log"
 ended 0
 verdict "route_once: a copy of a cp model ticks its own blocks and counters: the same cycles as the original"
 
+log="$BUILD/reexecute.log"
+"$BUILD/reexecute" > "$log" 2>&1; rc=$?
+grep -E '^(PASS|FAIL)  ' "$log"
+ended 0
+verdict "reexecute: a trap undoes the execute only when the host runs the instruction again"
+
 for sim in spike gem5 qemu; do
   run $sim no_optional no_optional "" pair
   ended 0
-  verdict "$sim runs a table written by hand, tick, ready and reset NULL"
+  verdict "$sim runs a descriptor written by hand, tick, ready and reset NULL"
 done
 for sim in spike gem5 qemu; do
-  run $sim null_table null_table "" pair
+  run $sim null_descriptor null_descriptor "" pair
   ended 1
-  part 1 "libnull_table.so: coprocessor_model() returned no table"
-  verdict "$sim refuses a library that hands over no table"
+  part 1 "libnull_descriptor.so: cp_get_descriptor() returned no descriptor"
+  verdict "$sim refuses a library that hands over no descriptor"
 done
 run spike other_abi other_abi "" pair
 ended 1
-part 1 "libother_abi.so has ABI 14, Spike has 13"
-verdict "spike refuses a table of another ABI version"
+part 1 "libother_abi.so has ABI 15, Spike has 14"
+verdict "spike refuses a descriptor of another ABI version"
 
 run qemu other_abi other_abi "" pair
 ended 1
-part 1 "libother_abi.so has ABI 14, QEMU has 13"
-verdict "qemu refuses a table of another ABI version"
+part 1 "libother_abi.so has ABI 15, QEMU has 14"
+verdict "qemu refuses a descriptor of another ABI version"
 
 run gem5 units reports "$BUILD/one_at_a_time.yml" pair --units 2
 ended 0
@@ -227,7 +233,7 @@ verdict "gem5 frees the register of a pop squashed while it waited: its reader i
 run gem5 asleep ready_only "" asleep --max-ticks 100000000
 ended 0
 line 1 "[model] issue use, 15 cycles after the pop"
-verdict "gem5 asks ready in every cycle: a table without tick, and a core with nothing else to do"
+verdict "gem5 asks ready in every cycle: a descriptor without tick, and a core with nothing else to do"
 
 run gem5 stuck timing "" asleep --ready-warn-cycles 100 --max-ticks 30000000
 ended 1

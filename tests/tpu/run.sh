@@ -19,19 +19,19 @@ on_gem5() {
 said() {
   local line count=0
   for line in "${@:2}"; do
-    [ "$(grep -Fxc "[tpu] $line" "$BUILD/tpu-$1.gem5.log")" = 1 ] && count=$((count + 1))
+    [ "$(grep -Fxc "[cp] $line" "$BUILD/tpu-$1.gem5.log")" = 1 ] && count=$((count + 1))
   done
   echo $count
 }
 
-times() { grep -Fxc "[tpu] $2" "$BUILD/tpu-$1.gem5.log"; }
+times() { grep -Fxc "[cp] $2" "$BUILD/tpu-$1.gem5.log"; }
 
-lines() { grep -c "^\[tpu\] $2 " "$BUILD/tpu-$1.gem5.log"; }
+lines() { grep -c "^\[cp\] $2 " "$BUILD/tpu-$1.gem5.log"; }
 
 for program in sfu one_cycle systolic_stream systolic_full msa xlu xlu_fold xlu_pattern loads addresses; do
   rv_program "$HERE/$program.S" "$BUILD/tpu-$program" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
-printf 'tpu_trace: 1\ntpu_sfu_latency_cycles: 4\n' > "$BUILD/tpu-latency-4.yml"
+printf 'cp_trace: 1\ntpu_sfu_latency_cycles: 4\n' > "$BUILD/tpu-latency-4.yml"
 printf 'tpu_sfu_latency_cycles: 0\n' > "$BUILD/tpu-latency-0.yml"
 
 echo "-- the counters, with no simulator"
@@ -197,7 +197,7 @@ report "exit ${rc[machine]}, $(chain machine 11)" "exit 0, readers 6, commits 6 
 
 # misc_per_cycle <run>: the most tpu::Misc instructions issued in one cycle, and how many it issued, from the trace
 misc_per_cycle() {
-  awk '/^\[tpu\] issue / { split($0, part, ": "); name = substr(part[1], 13); split(part[2], after, " ")
+  awk '/^\[cp\] issue / { split($0, part, ": "); name = substr(part[1], 12); split(part[2], after, " ")
       if (after[1] == "the") at = 0; else at += after[1]
       if (name ~ /^(vlane_idx|compute|dma_config_desc|dma_index_key|mvin|mvin2|mvin3|mvout)$/) { n[at]++; all++ } }
     END { for (c in n) if (n[c] > most) most = n[c]; print most + 0, all + 0 }' "$BUILD/tpu-$1.gem5.log"
@@ -210,7 +210,7 @@ rc[machine-misc]=$?
 report "exit ${rc[machine-misc]}, at most and in all $(misc_per_cycle machine-misc)" "exit 0, at most and in all 2 8" \
   "script_systolic.py issues one_cycle.S's eight tpu::Misc instructions at most two a cycle, though the CPU issues 12"
 
-printf 'tpu_trace: 1\ntpu_misc_issue_width: 3\nvpu_spad_size_kb_per_lane: 512\n' > "$BUILD/tpu-misc-3.yml"
+printf 'cp_trace: 1\ntpu_misc_issue_width: 3\nvpu_spad_size_kb_per_lane: 512\n' > "$BUILD/tpu-misc-3.yml"
 printf 'tpu_misc_issue_width: 0\n' > "$BUILD/tpu-misc-0.yml"
 for width in 3 0; do
   timeout 300 "$GEM5" -d "$BUILD/m5out-tpu-machine-misc-$width" "$REPO/examples/tpu/gem5/script_systolic.py" \

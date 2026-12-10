@@ -16,10 +16,10 @@ flowchart LR
   P["program.S<br/>sf.vc.* / custom-1"] --> S["Spike<br/>branch vcix"]
   P --> G["gem5 MinorCPU<br/>branch vcix"]
   M[["libyour_model.so"]]
-  S -- "execute(host, insn)" --> M
+  S -- "execute(ctx, insn)" --> M
   G -- "can_accept / issue / tick<br/>ready / commit / squash" --> M
   S --> V["registers and memory:<br/>the values"]
-  G --> T["cycles and vcix.* stats:<br/>the time"]
+  G --> T["cycles and cp.* stats:<br/>the time"]
 ```
 
 The two runs are separate processes. They never run together. Each one calls
@@ -42,7 +42,7 @@ Nothing keeps the two descriptions in step.
 4. [The timing rules](#the-timing-rules)
 5. [The machine description](#the-machine-description)
 6. [Build with hidden visibility](#build-with-hidden-visibility)
-7. [The cp engine: a unit as a component](#the-cp-engine-a-unit-as-a-component)
+7. [The cp model: units in one model](#the-cp-model-units-in-one-model)
 8. [What you do not implement, and what you configure](#what-you-do-not-implement-and-what-you-configure)
 9. [Constraints and non-goals](#constraints-and-non-goals)
 10. [Layout](#layout), [Environment](#environment), [Build and run](#build-and-run), [Status](#status)
@@ -160,16 +160,16 @@ absolute cycles above come from one run of `examples/print_args/run.sh`.
 
 ## The C ABI and its two faces
 
-The boundary is a C struct of function pointers, `vcix_model`, in
+The boundary is a C struct of function pointers, `cp_descriptor`, in
 [`include/coprocessor.h`](include/coprocessor.h). A library exports one symbol,
-`coprocessor_model()`, which returns it. A model needs neither simulator's
+`cp_get_descriptor()`, which returns it. A model needs neither simulator's
 source tree.
 
 ```
-vcix_model                                         who calls it
+cp_descriptor                                         who calls it
   abi_version, name, encodings[], num_encodings    both, once, at load
   create(config, error) / destroy                  both, one instance each
-  execute(self, host, insn)                        Spike only: the values
+  execute(self, ctx, insn)                         Spike only: the values
   can_accept(self, insn)                      gem5 only ┐
   issue(self, insn, id, now)                       gem5 only │
   squash(self, first)                         gem5 only │ the timing
@@ -180,33 +180,34 @@ vcix_model                                         who calls it
   num_stats / stat / read_stats    num_stats may be NULL: no statistics
 ```
 
-`encodings` may be NULL when `num_encodings` is 0. A table written by hand may
+`encodings` may be NULL when `num_encodings` is 0. A descriptor written by hand may
 leave `tick`, `ready` and `reset` NULL. `tests/contract/by_hand.cc` is such a
-table, and both simulators run it ([`tests/contract/run.sh:148-152`](tests/contract/run.sh)).
+descriptor, and both simulators run it ([`tests/contract/run.sh:148-152`](tests/contract/run.sh)).
 
-Most models use the C++ layer, [`include/vcix_cp_base.hpp`](include/vcix_cp_base.hpp)
-(namespace `cp`). You derive from `cp::Model` and add one line:
+Most models use the C++ layer, [`include/cp.hpp`](include/cp.hpp)
+and the headers it includes in [`include/cp/`](include/cp/) (namespace `cp`). You
+derive from `cp::Model` and add one line:
 
 ```cpp
-VCIX_CP_REGISTER(YourModel)
+CP_REGISTER_MODEL(YourModel)
 ```
 
-Most units do not write these methods themselves: a `cp::Coprocessor`
-([the cp engine](#the-cp-engine-a-unit-as-a-component)) is a `cp::Model` that
-derives all of them from its components' `cycle()`. The list is what a model
-written by hand implements, and what the engine does for you.
+You do not write these methods yourself: a `cp::Model`
+([the cp model](#the-cp-model-a-unit-as-a-cp-unit)) derives all of them from
+its units' `cycle()`. The list is what a descriptor written by hand provides, and
+what `cp::Model` does for you.
 
-The methods ([`vcix_cp_base.hpp:130-161`](include/vcix_cp_base.hpp)); "optional"
-ones have a default:
+The methods ([`include/cp/model.hpp`](include/cp/model.hpp)); "optional" ones
+have a default:
 
 - Both simulators
-  - `name()`: the model's name. A simulator prints it when the model cannot be
+  - `name()`: the model's name, given to the `cp::Model` constructor. A simulator prints it when the model cannot be
     configured.
-  - `owns()`: the `{match, mask, name}` encodings that belong to this model.
+  - `encodings()`: the `{match, mask, name}` encodings that belong to this model.
   - `configure(config)`: read the machine's numbers by key. Optional.
 - Spike
-  - `execute(host, insn)`: what the instruction does to registers and memory,
-    through `host`.
+  - `execute(ctx, insn)`: what the instruction does to registers and memory,
+    through `ctx`.
 - gem5
   - `can_accept(insn, now)`: whether the unit takes this instruction in this
     cycle. Must not change state.
@@ -218,19 +219,19 @@ ones have a default:
   - `ready(id, now)`: whether a result issued as `Unknown` is ready now. Must
     not change state. Optional.
   - `counters()`: the model's `cp::Counter`s, its only statistics. gem5
-    reports each as `vcix.<group>.<name>`, and each encoding's commits as
-    `vcix.committed.<encoding>`. Optional.
+    reports each as `cp.<group>.<name>`, and each encoding's commits as
+    `cp.committed.<encoding>`. Optional.
 - `reset()`: back to the state `configure` left; statistics stay. Optional.
 - `check_layout(bytes)`: throws if the model keeps state outside its own
-  object; asked before and after `configure`. Optional; the cp engine
-  implements it.
+  object; asked before and after `configure`. `cp::Model` implements it.
 
 `insn` is the instruction bits with the vector configuration it was decoded
 under: `vl`, SEW and LMUL. Both faces get the same `insn`, so a latency can
 depend on how much data the instruction moves. `execute` reaches the hart
-through `host`: `lanes()`, `vlen_bits()`, `vreg(lane, reg)`,
-`vreg_mut(lane, reg)`, `xreg`, `set_xreg`, `freg_bits`, `csr`, `mem_read` and
-`mem_write` ([`vcix_cp_base.hpp:79-101`](include/vcix_cp_base.hpp)).
+through `ctx`, a `cp::ExecContext`: `num_lanes()`, `vlen_bits()`,
+`vreg(lane, reg)`, `vreg_mut(lane, reg)`, `read_xreg`, `write_xreg`,
+`read_freg`, `read_csr`, `read_mem` and `write_mem`
+([`include/cp/exec_context.hpp`](include/cp/exec_context.hpp)).
 
 **Instances.** A simulator makes one object per instance of the accelerator:
 Spike one per hart, gem5 one per `MinorCoprocessorFU`. Instances share nothing.
@@ -241,7 +242,7 @@ units naming one library, and each instance sees only its own commit
 
 **Lifetimes.**
 
-- `name()` and `owns()` are asked once, when the library is loaded, of an
+- `name()` and `encodings()` are asked once, when the library is loaded, of an
   object that is then destroyed. So they cannot depend on the machine
   description.
 - The name, and the name in each encoding, must live as long as the library.
@@ -251,7 +252,7 @@ units naming one library, and each instance sees only its own commit
   you want to keep.
 - An exception from `configure` stops the run, with its `what()` as the
   reason. An exception from the constructor is caught too: the library writes
-  the reason to stderr and hands over no table.
+  the reason to stderr and hands over no descriptor.
 
 **A first smoke test, with no simulator.** `tools/timing_probe` loads a
 library and drives its timing face: N copies of one instruction, one at a
@@ -266,11 +267,11 @@ insn 2: issued at 16, committed at 21
 
 Here print_args has no machine description, so its latency is its default 5,
 and each issue waits the 3 cycles of `RECOVERY` after a commit. The probe
-refuses a table of another ABI version:
+refuses a descriptor of another ABI version:
 
 ```
 $ build/timing_probe build/libother_abi.so 062541db 2
-.../libother_abi.so has ABI 14, the probe has 13
+.../libother_abi.so has ABI 15, the probe has 14
 ```
 
 ## The timing rules
@@ -398,7 +399,7 @@ queue  [0 1]  ... [1 2]  ...           [2 3]  ...           []
 
 gem5 issues instructions before it knows they will run. After a mispredicted
 branch it takes them back. The model does not see this. The C++ layer keeps
-the rule for you ([`vcix_cp_base.hpp:163-181`](include/vcix_cp_base.hpp)):
+the rule for you ([`include/cp/instance.hpp`](include/cp/instance.hpp)):
 
 ```
 issue #1 ──► save a copy of the model ──► model.issue(#1)
@@ -412,8 +413,8 @@ squash from #2:  model = the copy saved before #2
 So a model must be copyable, keep all its state in its members, and reach the
 same state from the same calls. `issue` and `can_accept` are never called
 again. In `tick` and `commit`, skip what must happen only once (a line of
-output) while `replaying()` is true. A `cp::Coprocessor` is copyable by
-construction; the rules its components keep are in
+output) while `replaying()` is true. A `cp::Model` is copyable by
+construction; the rules its units keep are in
 [Squash and copy safety](#squash-and-copy-safety).
 
 `tests/contract/speculated.S` puts one wait that commits, two waits behind a
@@ -556,8 +557,8 @@ gem5:   src/cpu/minor/coprocessor_model.cc:174: fatal: <build>/libreports.so: re
 
 ([`tests/contract/run.sh:82-87`](tests/contract/run.sh).) A model that reads a
 value itself reports a bad one the same way: it throws
-`cp::ConfigError(key, value, why)` from `configure`
-([`vcix_cp_base.hpp:36-40`](include/vcix_cp_base.hpp)).
+`cp::ParamError(key, value, why)` from `configure`
+([`include/cp/params.hpp`](include/cp/params.hpp)).
 
 A description whose top level is not a mapping is refused by both simulators
 ([`run.sh:89-93`](tests/contract/run.sh)).
@@ -566,8 +567,8 @@ A description whose top level is not a mapping is refused by both simulators
 
 Build the model with `-fvisibility=hidden -fvisibility-inlines-hidden` (in
 CMake, `CXX_VISIBILITY_PRESET hidden`, as
-[`CMakeLists.txt:11-15`](CMakeLists.txt) does). `VCIX_CP_REGISTER` exports
-the one symbol a simulator looks up, `coprocessor_model`, by itself, so nothing
+[`CMakeLists.txt:11-15`](CMakeLists.txt) does). `CP_REGISTER_MODEL` exports
+the one symbol a simulator looks up, `cp_get_descriptor`, by itself, so nothing
 else has to be marked.
 
 A symbol the library leaves visible is not its own any more. Both simulators
@@ -586,9 +587,9 @@ default visibility (g++ alone): [config] f16_to_f32(0x3c00) = 0x3f800000     Spi
 
 One process can load more than one model. `tests/contract/same_name.cc`
 is built twice, both with a class named `Accel`. `direct` loads both and checks that each
-library keeps its own table and model, built hidden and built with the default
-visibility ([`direct.cc:61-69`](tests/contract/direct.cc)). The table is hidden
-whatever the flags ([`vcix_cp_base.hpp:303`](include/vcix_cp_base.hpp)).
+library keeps its own descriptor and model, built hidden and built with the default
+visibility ([`direct.cc`](tests/contract/direct.cc)). The descriptor is hidden
+whatever the flags ([`include/cp/export.hpp`](include/cp/export.hpp)).
 
 The flag covers the code compiled with it. A static library linked into the
 model that was not built hidden also needs `-Wl,-Bsymbolic` on the model's
@@ -629,99 +630,97 @@ done
 
 </details>
 
-## The cp engine: a unit as a component
+## The cp model: units in one model
 
-With a `Model` written by hand, `execute` and the timing methods are two
+With a descriptor written by hand, `execute` and the timing methods are two
 descriptions. Both are yours to keep in step.
-[`include/vcix_cp.hpp`](include/vcix_cp.hpp) derives both faces from one. A
-model is a `cp::Coprocessor`. Its members are `cp::Component`s, one per
-hardware block. A component writes one function, `cycle()`, over the blocks
-it holds (`cp::Port`, `cp::Queue<T>`, `cp::Pipeline<T>`), and counts its
-statistics in `cp::Counter`s. The engine routes
-each instruction to its owner's input queue, ticks every component and every
-block once a cycle, and answers gem5's `ready` from the component's
+[`include/cp.hpp`](include/cp.hpp) derives both faces from one. A
+model is a `cp::Model`. Its members are `cp::Unit`s, one per
+hardware block. A unit writes one function, `cycle()`, over the blocks
+it holds (`cp::Width`, `cp::Queue<T>`, `cp::Pipeline<T>`), and counts its
+statistics in `cp::Counter`s. The model routes
+each instruction to its decoded unit's input queue, ticks every unit and every
+block once a cycle, and answers gem5's `ready` from the unit's
 `complete`. On Spike it ticks the same cycles until the instruction completes,
-and runs the functions given to `values()`, the only place registers and
-memory are touched:
+and a unit touches registers and memory only inside `if (functional())`:
 
 ```
               gem5 MinorCPU                                  Spike
-   can_accept / issue / ready / commit / squash          execute(host, insn)
+   can_accept / issue / ready / commit / squash          execute(ctx, insn)
                      |                                         |
                      v                                         v
  +-------------------------------------------------------------------------------+
- | cp::Coprocessor  (a cp::Model; copied whole by cp::Instance before each issue) |
- |   route by encoding -> owner.insns().push()      Spike: tick until complete() |
+ | cp::Model  (copied whole by cp::Instance before each issue)                 |
+ |   route by encoding -> unit.insns().push()      Spike: tick until complete() |
  |                                                                               |
- |   +------------- cp::Component "SFU" --------------+   +-- "MISC" --+  ...    |
+ |   +------------- cp::Unit "SFU" --------------+   +-- "MISC" --+  ...    |
  |   | insns(): Queue<Insn>, 2 deep, 1 a cycle         |   | insns()    |        |
  |   | cycle(): pop / push / complete                  |   | cycle()    |        |
- |   | blocks: Port  Queue<T>  Pipeline<T>  (behavior) |   | Port       |        |
+ |   | blocks: Width  Queue<T>  Pipeline<T>        |   | Width  |        |
  |   | Counter: the statistics                         |   +------------+        |
  |   | plain members: copyable values only             |                         |
  |   +-------------------------------------------------+                         |
  |                                                                               |
- |   tick(t):  every component's cycle()  ->  every block's cycle()            |
+ |   tick(t):  every unit's cycle()  ->  every block's cycle()                 |
  +-------------------------------------------------------------------------------+
 ```
 
 Every tpu unit is written this way. The tpu units are described in
 [`examples/tpu/README.md`](examples/tpu/README.md).
 
-### A component's life
+### A unit's life
 
-([`vcix_cp.hpp:159-225`](include/vcix_cp.hpp); `complete` and `fault` at
-[`:465-472`](include/vcix_cp.hpp))
+([`cp/unit.hpp`](include/cp/unit.hpp))
 
-- **The constructor** `Component(cp, name)`. `name` is the component as the
+- **The constructor** `Unit(model, name)`. `name` is the unit as the
   statistics report it. Call `register_insn({match, mask, name})` here for
-  each instruction it owns; together they are the model's `owns()`. An
-  instruction two components register goes to the one constructed first.
+  each instruction it owns; together they are the model's `encodings()`. An
+  instruction two units register goes to the one constructed first.
 - **`configure(config)`**: read the machine's numbers, size `insns()` and
   the blocks. Called once, before any instruction. Optional.
-- **`reset()`**: plain members back to what `configure` left. The engine
+- **`reset()`**: plain members back to what `configure` left. The model
   empties the blocks itself. Optional.
 - **`valid(insn)`**: flow control only, as an RTL `ready`: `false` while the
-  component cannot take the instruction *this cycle*. Never a check of the
-  program: a wrong instruction is accepted, and ends in `fault`. Default
+  unit cannot take the instruction *this cycle*. Never a check of the
+  program: a wrong instruction is accepted, and ends in `fail`. Default
   `true`. `can_accept` is `valid(insn) && !insns().full()`
-  ([`vcix_cp.hpp:309-313`](include/vcix_cp.hpp)).
+  ([`src/cp.cc`](src/cp.cc)).
 - **`cycle()`**: everything that moves. The one function you must write.
-- **`insns()`**: the component's input queue, a `Queue<Insn>`. The engine
+- **`insns()`**: the unit's input queue, a `Queue<Insn>`. The model
   pushes an issued instruction here, and nothing else happens at issue. Its
   default, 2 deep and one push a cycle, sustains one accept a cycle with no
   burst; `insns().configure(2 * W, W)` in `configure` sustains W.
 - **`complete(insn)`**: the instruction is done. gem5's `ready(id)` is true
   from this cycle on; Spike's `execute` returns after it. One instruction,
   one `complete`.
-- **`fault(insn, why, exit_code = 1)`**: the instruction can never end (a
+- **`fail(insn, why, exit_code = 1)`**: the instruction can never end (a
   wrong field, an order the program got wrong). It completes as failed: gem5
   prints `why` and exits with `exit_code` when the instruction commits (a
   squashed one never does); Spike does the same as its `execute` returns.
-- **`values(f)`**: `f(host())` on Spike, nothing on gem5. Values only, never
-  timing. `functional_model()` says which simulator this is; `host()` is
-  Spike's registers and memory, and aborts the run on gem5.
+- **`functional()`** and **`ctx()`**: `functional()` is true on Spike, false
+  on gem5; write `if (functional()) { ... }` around the values, never the
+  timing. `ctx()` is Spike's registers and memory, and aborts the run on gem5.
 
-`cp::Insn` is the simulator's `vcix_insn` (bits, `vl`, SEW, LMUL) with the
-`id` gem5 named it by ([`vcix_cp.hpp:32-34`](include/vcix_cp.hpp)).
+`cp::Insn` is the simulator's `cp_insn` (bits, `vl`, SEW, LMUL) with the
+`id` gem5 named it by ([`cp/insn.hpp`](include/cp/insn.hpp)).
 
 ### The three blocks
 
-A block is a member of its component, constructed with the component
+A block is a member of its unit, constructed with the unit
 (`*this`) and a name. Blocks are behavior only: none is a statistic.
 
 ```
-Port              N per cycle pass
-   ──►|N|──►        cp::Port issue_{*this, "issue", 2};
+Width         N per cycle pass
+   ──►|N|──►        cp::Width issue_{*this, "issue", 2};
 
 Queue<T>          a FIFO; a row pushed in t is visible from t+1
   ─►[r0][r1][r2]─►  cp::Queue<Row> input_{*this, "input"};   input_.configure(capacity, per_cycle);
 
-Pipeline<T>       latency L, a new row every `interval` cycles, as gem5's MinorFU
+Pipeline<T>       latency L (`op_lat`), a new row every `issue_lat` cycles, as gem5's MinorFU
   ─►[s0]..[sL-1]─►  cp::Pipeline<Row> array_{*this, "array"};   array_.configure(L, 1);
 ```
 
-- **`Port`**: `available()` is the width again in every new cycle, less what
+- **`Width`**: `available()` is the width again in every new cycle, less what
   `utilize(n)` took in this one. `utilize(n)` past `available()` takes nothing
   and returns `false`: the work waits. `set_width` is for `configure` only.
 - **`Queue<T>`**: `configure(capacity, per_cycle = UNLIMITED)`, both at least
@@ -730,10 +729,10 @@ Pipeline<T>       latency L, a new row every `interval` cycles, as gem5's MinorF
   A slot `pop` frees in t is free from t+1, so a queue of depth 2W with W
   pushes a cycle sustains W a cycle. `size()` counts every row, visible or
   not. A read with no visible row stops the run.
-- **`Pipeline<T>`**: `configure(latency, interval)`, each 1 to `UINT32_MAX`.
+- **`Pipeline<T>`**: `configure(op_lat, issue_lat)`, each 1 to `UINT32_MAX`.
   `push(row)` takes the row when `available()` (no finished head waiting, and
-  `interval` cycles since the last push), else returns `false`. A row pushed
-  in t is finished from t+latency, once it is the head: `length()` is 1.
+  `issue_lat` cycles since the last push), else returns `false`. A row pushed
+  in t is finished from t+op_lat, once it is the head: `length()` is 1.
   `front()` reads it; `pop()` removes it, and the next row may be pushed in
   the same cycle. **While a finished head is not popped, nothing in the
   pipeline moves** (MinorFU's stall). `idle()`: no row at all.
@@ -741,8 +740,8 @@ Pipeline<T>       latency L, a new row every `interval` cycles, as gem5's MinorF
 A statistic is a **`cp::Counter`** `{*this, name, capacity = 0}`: `add(n)`
 counts, and the value only grows, through resets and squashes alike. A
 counter of capacity > 0 is a unit that does at most that much a cycle
-(TOGSim times it as `<COMPONENT>.<name>`); capacity 0 is a plain count.
-A component has any number; names are unique within it.
+(TOGSim times it as `<UNIT>.<name>`); capacity 0 is a plain count.
+A unit has any number; names are unique within it.
 
 ```
 cp::Counter rows_{*this, "rows", 1};              rows_.add(1) where a row enters
@@ -753,9 +752,9 @@ cp::Counter rows_in_flight_{*this, "rows_in_flight"};   rows_in_flight_.add(arra
 
 In each cycle t gem5 calls `tick(t)`, then `ready`, `commit` and `squash`,
 then `can_accept` and `issue` ([the timing rules](#the-timing-rules)). The
-engine's `tick` is every component's `cycle()`, in construction order, then
-every block's own `cycle()` ([`vcix_cp.hpp:330-334`](include/vcix_cp.hpp)):
-a `Pipeline` ages its rows one stage or holds; a `Queue` and a `Port` do
+model's `tick` is every unit's `cycle()`, in construction order, then
+every block's own `cycle()` ([`src/cp.cc`](src/cp.cc)):
+a `Pipeline` ages its rows one stage or holds; a `Queue` and a `Width` do
 nothing. What `cycle()` does is first seen here:
 
 | in `cycle()` | first seen |
@@ -765,10 +764,10 @@ nothing. What `cycle()` does is first seen here:
 | `q.pop()` at t | the slot: `full()`, `available()` from `tick(t+1)`; for `insns()`, `can_accept(t+1)` |
 | `p.push(row)` at t | stage 0 at the block's `cycle()`; `length()` from `tick(t+L)` |
 | `p.pop()` at t | `available()` is 1 at once |
-| `port.utilize(n)` at t | `available()` lower for the rest of t; the width again at t+1 |
+| `width.utilize(n)` at t | `available()` lower for the rest of t; the width again at t+1 |
 | `complete(insn)` | `ready(id, t)`; Spike's `execute` returns after `tick(t)` |
-| a plain member written | at once, in this component only |
-| `values(f)` | Spike's registers and memory, at once |
+| a plain member written | at once, in this unit only |
+| `if (functional())` | Spike's registers and memory, at once |
 
 So an instruction issued at t is ready at t+1 when `cycle` pops and completes
 it at once; at t+1+L when it goes through a `Pipeline` of latency L and
@@ -780,8 +779,8 @@ pipeline then passes one row a cycle.
 
 ### The smallest model: a unit that computes vexp
 
-A whole model in one file: one component, the coprocessor that holds it, the
-registration. `vcix_cp_add_model(exp_unit examples/exp_unit/exp_unit.cc)` in
+A whole model in one file: one unit, the model that holds it, the
+registration. `cp_add_model(exp_unit examples/exp_unit/exp_unit.cc)` in
 `CMakeLists.txt` builds it as `libexp_unit.so`.
 
 ```
@@ -791,34 +790,34 @@ registration. `vcix_cp_add_model(exp_unit examples/exp_unit/exp_unit.cc)` in
             v
  pipe     Pipeline (L, 1)    stage 0 -> stage 1 -> ... -> stage L-1
             | length() -> pop()
- values(): vd = exp(vs2)     complete(insn)
+ if (functional()): vd = exp(vs2)     complete(insn)
 ```
 
 ```cpp
 // libexp_unit.so: a unit that computes only vexp (sf.vc.v.iv 0x3, vd, vs2, 0) on a pipeline.
 #include <cmath>
 
-#include "vcix_cp.hpp"
+#include "cp.hpp"
 
 namespace {
 
-class ExpUnit : public cp::Component {
+class ExpUnit : public cp::Unit {
  public:
   static constexpr cp::Encoding VEXP{0x2C00305B, 0xFE00707F, "vexp"};
 
-  ExpUnit(cp::Coprocessor &cp, const char *name) : Component(cp, name) {
+  ExpUnit(cp::Model &model, const char *name) : cp::Unit(model, name) {
     register_insn(VEXP);
   }
 
-  void configure(const cp::Config &config) override {
-    const uint64_t latency = config.uint("exp_unit_latency_cycles", 10);
-    if (latency == 0) throw cp::ConfigError("exp_unit_latency_cycles", "0", "is not a pipeline depth: at least 1");
+  void configure(const cp::Params &params) override {
+    const uint64_t latency = params.uint("exp_unit_latency_cycles", 10);
+    if (latency == 0) throw cp::ParamError("exp_unit_latency_cycles", "0", "is not a pipeline depth: at least 1");
     pipe_.configure(latency, 1);  // latency L, a new row every cycle
   }
   void cycle() override {
     if (pipe_.length()) {  // drain: the exit first
       const cp::Insn in = pipe_.pop();
-      values([&](auto &h) { exp_of(h, in); });
+      if (functional()) exp_of(ctx(), in);
       complete(in);
     }
     // fill: then the entry
@@ -829,10 +828,10 @@ class ExpUnit : public cp::Component {
   }
 
  private:
-  static void exp_of(const cp::Host &host, const cp::Insn &in) {
-    for (uint32_t lane = 0; lane < host.lanes(); lane++) {
-      const float *vs2 = host.vreg<float>(lane, cp::rs2(in));
-      float *vd = host.vreg_mut<float>(lane, cp::rd(in));
+  static void exp_of(const cp::ExecContext &ctx, const cp::Insn &in) {
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
+      const float *vs2 = ctx.vreg<float>(lane, cp::rs2(in));
+      float *vd = ctx.vreg_mut<float>(lane, cp::rd(in));
       for (uint32_t i = 0; i < in.vl; i++) vd[i] = std::exp(vs2[i]);
     }
   }
@@ -841,9 +840,9 @@ class ExpUnit : public cp::Component {
   cp::Pipeline<cp::Insn> pipe_{*this, "pipe"};
 };
 
-class ExpCoprocessor final : public cp::Coprocessor {
+class ExpModel final : public cp::Model {
  public:
-  const char *name() const override { return "exp_unit"; }
+  ExpModel() : cp::Model("exp_unit") {}
 
  private:
   ExpUnit exp_unit_{*this, "ExpUnit"};
@@ -851,7 +850,7 @@ class ExpCoprocessor final : public cp::Coprocessor {
 
 }  // namespace
 
-VCIX_CP_REGISTER(ExpCoprocessor)
+CP_REGISTER_MODEL(ExpModel)
 ```
 
 The order inside `cycle` is the thing to notice: a finished `vexp` leaves the
@@ -870,7 +869,7 @@ insn 2: issued at 22, committed at 33
 Issue to ready is 1 + L: the pop happens in `tick(t+1)`, then the pipeline takes
 L. Two `vexp` back to back under `exp_unit_latency_cycles: 3`, A offered at
 cycle 0 and B at 1, by the rules above (checked with a driver that calls the
-table as gem5 does: A ready at 4, B at 5):
+descriptor as gem5 does: A ready at 4, B at 5):
 
 | t | in `cycle()` | the pipeline after `cycle()` | gem5 at t |
 |---|---|---|---|
@@ -886,16 +885,16 @@ table as gem5 does: A ready at 4, B at 5):
 The EUP of the tpu model's special-function unit is one `Pipeline` of
 `tpu_sfu_latency_cycles` (10) stages, with a `Queue` before it and one after
 ([`examples/tpu/sfu.hpp:55-57,168-171`](examples/tpu/sfu.hpp)). At the head
-of `insns()`, `sfu_push` pushes its register into `eup_input`; the component
+of `insns()`, `sfu_push` pushes its register into `eup_input`; the unit
 issues queued registers into the EUP one a cycle and moves finished ones into
 `eup_output`; `sfu_pop` pops one back ([`sfu.hpp:62-81,93-122`](examples/tpu/sfu.hpp)).
-A push, then the pop that takes it, on gem5 with `tpu_trace: 1`:
+A push, then the pop that takes it, on gem5 with `cp_trace: 1`:
 
 ```
-[tpu] issue sfu_push: the first, input queue 0, output queue 0
-[tpu] commit sfu_push: 1 cycles after its issue
-[tpu] issue sfu_pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 0
-[tpu] commit sfu_pop: 12 cycles after its issue
+[cp] issue sfu_push: the first, input queue 0, output queue 0
+[cp] commit sfu_push: 1 cycles after its issue
+[cp] issue sfu_pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 0
+[cp] commit sfu_pop: 12 cycles after its issue
 ```
 
 ```
@@ -915,52 +914,52 @@ keys are in [tpu: keys](examples/tpu/README.md).
 
 ### Spike runs one instruction at a time
 
-Spike has no clock of its own for the unit. `Coprocessor::execute` keeps one
+Spike has no clock of its own for the unit. `Model::execute` keeps one
 per instance and moves it only inside `execute`
-([`vcix_cp.hpp:337-348`](include/vcix_cp.hpp)):
+([`src/cp.cc`](src/cp.cc)):
 
 1. Tick until `can_accept`: `valid`, and a slot in `insns()`.
 2. Push the instruction into `insns()`.
-3. Tick until the component has called `complete` (or `fault`) for it,
-   running the `values()` functions on the way.
+3. Tick until the unit has called `complete` (or `fail`) for it,
+   running the unit's `if (functional())` code on the way.
 4. Commit it. A faulted one prints its `why` and exits with its code.
 
 Between instructions the unit stands still. So on Spike an instruction that
 waits for something no instruction before it will ever make can never end.
-The engine sees this: a tick after which the instruction is still not complete
-and **nothing in its component moved** (no push or pop, no pipeline row
-aged, no interval still running, no port utilized, no
+The model sees this: a tick after which the instruction is still not complete
+and **nothing in its unit moved** (no push or pop, no pipeline row
+aged, no interval still running, no width utilized, no
 `complete`) looks the same as every tick after it. The run ends with exit 1
-and ([`vcix_cp.hpp:409-419`](include/vcix_cp.hpp)):
+and ([`src/cp.cc`](src/cp.cc)):
 
 ```
-vcix_cp: <instruction> waits, and nothing in its unit moves any more: on Spike, which runs each instruction to its end before the next, it never ends
+cp: <instruction> waits, and nothing in its unit moves any more: on Spike, which runs each instruction to its end before the next, it never ends
 ```
 
 (asserted for `vmatprep` in
 [`tests/tpuv6e/functional/run.sh:55-56`](tests/tpuv6e/functional/run.sh)).
 This is why time spent waiting lives in a block: a countdown on a plain member
-moves nothing the engine can see, and Spike would end the run at its first
+moves nothing the model can see, and Spike would end the run at its first
 tick. gem5 runs such a program into its limit.
 
 A program that is wrong, rather than early, should not reach that message:
-`fault` it at the head of `insns()`. The tpu SFU does, for an `sfu_pop` with
+`fail` it at the head of `insns()`. The tpu SFU does, for an `sfu_pop` with
 nothing pushed (`sf.vc.v.x 0x3, 0x0, v3, a0`, `0x0c0541db`) and for an
 `sfu_push` of 16-bit elements (`sf.vc.vv 0x3, 0x0, v2, v1` under `e16`,
 `0x2e20805b`), with `tpu::message` building the `why`
-([`examples/tpu/machine.hpp:17-25`](examples/tpu/machine.hpp)):
+([`examples/tpu/machine.hpp`](examples/tpu/machine.hpp)):
 
 ```
 Spike (exit 1):  tpu: sfu_pop: lane 0 has no pushed result left
-gem5  (exit 1):  [tpu] issue sfu_pop: the first, input queue 0, output queue 0
-                 [tpu] issue sfu_pop: the first, input queue 0, output queue 0
-                 [tpu] commit sfu_pop: 1 cycles after its issue
+gem5  (exit 1):  [cp] issue sfu_pop: the first, input queue 0, output queue 0
+                 [cp] issue sfu_pop: the first, input queue 0, output queue 0
+                 [cp] commit sfu_pop: 1 cycles after its issue
                  tpu: sfu_pop: lane 0 has no pushed result left
 
 Spike (exit 1):  tpu: sfu_push: an element of 16 bits is not supported
-gem5  (exit 1):  [tpu] issue sfu_push: the first, input queue 0, output queue 0
-                 [tpu] issue sfu_push: the first, input queue 0, output queue 0
-                 [tpu] commit sfu_push: 1 cycles after its issue
+gem5  (exit 1):  [cp] issue sfu_push: the first, input queue 0, output queue 0
+                 [cp] issue sfu_push: the first, input queue 0, output queue 0
+                 [cp] commit sfu_push: 1 cycles after its issue
                  tpu: sfu_push: an element of 16 bits is not supported
 ```
 
@@ -968,44 +967,45 @@ On gem5 the instruction is issued, faulted at the head in the next cycle, and
 the run ends as it commits, one cycle after its issue. The repeated issue line
 is a squash: the first issue was on a wrong path and taken back, the model
 with it, so the trace says "the first" twice. `tpu::fail`
-([`examples/tpu/values.hpp:18-26`](examples/tpu/values.hpp)) is for what only
-Spike can know, inside `values()`: it prints `tpu: ` and the reason and exits
+([`examples/tpu/values.hpp`](examples/tpu/values.hpp)) is for what only
+Spike can know, inside `if (functional())`: it prints `tpu: ` and the reason and exits
 1 at once.
 
 ### Squash and copy safety
 
 gem5 copies the whole model before each issue and puts the copy back on a
 squash ([above](#squash-a-copy-and-the-cycles-since-run-again)). A
-`Coprocessor` is copyable by construction: components and blocks find each
+`Model` is copyable by construction: units and blocks find each
 other by byte offset inside the model object, never by pointer
-([`vcix_cp.hpp:444-463`](include/vcix_cp.hpp)), so a copy's `cycle()` ticks
+([`src/cp.cc`](src/cp.cc)), so a copy's `cycle()` ticks
 the copy's own blocks ([`tests/contract/route_once.cc`](tests/contract/route_once.cc):
 a copy, an assigned copy and the original each reach the same cycle). The
 rules that keep it so:
 
 - Blocks are members of the model object, directly or inside a
   `std::optional`; never in a `std::vector`, never behind a pointer.
-  `check_layout` ([`vcix_cp.hpp:377-387`](include/vcix_cp.hpp)) refuses a
-  block, counter or component outside the model object at create, before and
-  after `configure`: `vcix_cp: a block or counter of <component> lies outside the model object`.
+  `check_layout` ([`src/cp.cc`](src/cp.cc)) refuses a
+  block, counter or unit outside the model object at create, before and
+  after `configure`: `cp: a block or counter of <unit> lies outside the model object`.
 - No pointer or reference to model state in a member: in a copy it points at
   the original. A reference member does not compile
-  ([`vcix_cp_base.hpp:166-167`](include/vcix_cp_base.hpp)); a raw pointer
+  ([`cp/instance.hpp`](include/cp/instance.hpp)); a raw pointer
   compiles and is wrong.
-- Components never read each other. `cycle()` is a function of the
-  component's own state and `now`.
-- A line of output belongs in `commit`, behind `replaying()`
-  ([`examples/tpu/machine.hpp:81-87`](examples/tpu/machine.hpp)).
+- Units never read each other. `cycle()` is a function of the
+  unit's own state and `now`.
+- A line of output belongs in the model's `commit`, behind `replaying()`;
+  `cp_trace` prints `cp::Model`'s own
+  ([`src/cp.cc`](src/cp.cc)).
 - Every gem5 issue and every Spike instruction copies the model. Keep a row's
-  payload empty on gem5: fill it inside `values()`.
+  payload empty on gem5: fill it inside `if (functional())`.
 
 ### Statistics
 
 A model's statistics are its `cp::Counter`s, and nothing else: one C ABI
 entry `{group, name, capacity}` each ([`coprocessor.h:57-64`](include/coprocessor.h)),
-`group` the component's name, then one entry per encoding in group
+`group` the unit's name, then one entry per encoding in group
 `committed` with capacity 0, its commits. gem5 prints each as one scalar,
-`system.cpu.executeFuncUnits.funcUnits<N>.vcix.<group>.<name>`, every character
+`system.cpu.executeFuncUnits.funcUnits<N>.cp.<group>.<name>`, every character
 outside `[A-Za-z0-9_]` turned into `_` ("systolic input push" is `systolic_input_push`), `N`
 the accelerator unit's place in the pool (8 in the fixture).
 
@@ -1018,21 +1018,21 @@ Values only grow from create on: a reset keeps them, a squash takes back what
 the squashed instructions counted. Two groups, two counters of one group or two
 encodings whose names collide once `_` replaces other characters are refused
 at create, as is a group named `committed`
-([`vcix_cp_base.hpp:250-278`](include/vcix_cp_base.hpp)).
+([`cp/instance.hpp`](include/cp/instance.hpp)).
 
 ### Four rules keep the two faces together
 
 1. **Decide on state only.** Whether an instruction is accepted, waits or
-   faults may depend on the instruction, the ports' room, the queues, the
+   faults may depend on the instruction, the widths' room, the queues, the
    pipelines and plain members written in `cycle()`. Never on register or
-   memory values: gem5 has none, and a member written inside `values()` is
+   memory values: gem5 has none, and a member written inside `if (functional())` is
    empty there.
-2. **Touch values only inside `values()`.** gem5 never runs it. `host()`
+2. **Touch values only inside `if (functional())`.** gem5 never runs it. `ctx()`
    outside it aborts the run on gem5.
 3. **A wrong program is accepted and faulted** at the head of `insns()`.
    `valid()` is flow control only: it says "not this cycle", never "never".
 4. **Waiting lives in a block.** A `Pipeline` of the latency, a `Queue` the
-   next stage drains, a `Port` the beats pass. Spike's progress test counts
+   next stage drains, a `Width` the beats pass. Spike's progress test counts
    only what blocks and `complete` move.
 
 <details><summary>Reproduce the runs of this section</summary>
@@ -1041,7 +1041,7 @@ at create, as is a group named `committed`
 source scripts/sim.sh
 ```
 
-The ExpUnit model, once `vcix_cp_add_model(exp_unit ...)` is in `CMakeLists.txt`
+The ExpUnit model, once `cp_add_model(exp_unit ...)` is in `CMakeLists.txt`
 and the file above is at `examples/exp_unit/exp_unit.cc`:
 
 ```
@@ -1062,10 +1062,10 @@ each followed by `li a0, 0` and `ret`.
 
 ```
 M=tests/tpu/functional/machine.yml
-{ cat $M; echo 'tpu_trace: 1'; } > build/tpu-trace.yml
+{ cat $M; echo 'cp_trace: 1'; } > build/tpu-trace.yml
 for p in push_pop pop_alone push_e16; do rv_program $p.S build/$p; done
 spike_run build/libtpu.so $M build/push_pop
-gem5_run build/m5-pp build/libtpu.so build/tpu-trace.yml build/push_pop --max-ticks 30000000 | grep '^\[tpu'
+gem5_run build/m5-pp build/libtpu.so build/tpu-trace.yml build/push_pop --max-ticks 30000000 | grep '^\[cp'
 # pop_alone and push_e16: Spike prints the reason on stderr and exits 1; gem5 prints its trace, then the same reason, and exits 1
 ```
 
@@ -1077,7 +1077,7 @@ You do not write:
 
 - **Decoding, registration, dispatch.** The adapters register your encodings
   and route matching instructions to your model.
-- **Rejecting what you do not support.** `owns()` is the whole definition. An
+- **Rejecting what you do not support.** `encodings()` is the whole definition. An
   instruction it does not list ends as an illegal instruction on both
   simulators.
 - **Anything inside Spike or gem5.** No `encoding.h` entry, no instruction
@@ -1144,7 +1144,7 @@ model, and what they do instead is wrong rather than an error: see
 - **The two faces run in different processes.** A Spike run and a gem5 run
   share nothing at run time. In a `Model` written by hand, functional state
   and timing state live in one class but must not depend on each other. In a
-  cp component, the values live only inside `values()`.
+  cp unit, the values live only inside `if (functional())`.
 - **The boundary is a C ABI.** Spike installs the headers of fesvr and of its
   MMIO plug-in interface, not the ones an extension needs, and a model that
   subclasses simulator types would have to be built against both simulator
@@ -1162,17 +1162,27 @@ Not goals:
 ## Layout
 
 ```
-include/coprocessor.h      the C ABI: vcix_model, vcix_insn, vcix_config, vcix_host,
-                          vcix_encoding, vcix_stat
-include/vcix_cp_base.hpp  the C++ layer, namespace cp: Model, Config, Host, Counter, Instance,
-                          VCIX_CP_REGISTER
-include/vcix_cp.hpp       the cp engine: Coprocessor, Component, the blocks Port, Queue<T>,
-                          Pipeline<T>, and Counter; a component's cycle() derives both faces
+include/coprocessor.h      the C ABI: cp_descriptor, cp_insn, cp_params, cp_exec_context,
+                          cp_encoding, cp_stat
+include/cp.hpp             the C++ layer a model includes, namespace cp: only #include lines
+include/cp/insn.hpp        Cycle, Id, Encoding, Insn and the field readers
+include/cp/params.hpp      Params, ParamError
+include/cp/exec_context.hpp ExecContext: the functional host's registers and memory
+include/cp/counter.hpp     Counter
+include/cp/block.hpp       Block, the base of the blocks
+include/cp/width.hpp       Width
+include/cp/queue.hpp       Queue<T>
+include/cp/pipeline.hpp    Pipeline<T>
+include/cp/unit.hpp        Unit
+include/cp/model.hpp       Model
+include/cp/instance.hpp    Instance<M>: one model behind the C descriptor
+include/cp/export.hpp      export_descriptor and CP_REGISTER_MODEL
+src/cp.cc                  the bodies of include/cp/*.hpp, built as the static library cp
 adapters/spike/           what the Spike branch does; its code is in the Spike repository
 adapters/gem5/            what the gem5 branch does; its code is in the gem5 repository
 examples/print_args/      the first example: a model, a program, a machine description,
                           and a script that runs both simulators
-examples/tpu/             libtpu.so: five cp components (special functions, one-cycle
+examples/tpu/             libtpu.so: five cp units (special functions, one-cycle
                           and DMA instructions, systolic array, cross-lane unit,
                           multi-precision array); also the matrix unit the next two use
 examples/tpu/gem5/        the gem5 machine the tpu example is measured on: PyTorchSim's
@@ -1190,7 +1200,7 @@ examples/machine_description.py
 tools/timing_probe.cc     drives a model's timing face without gem5
 tests/run.sh              every test below
 tests/contract/           the rules of the interface: ownership, the machine description,
-                          the model table, instances, tick, squash, a late result,
+                          the model descriptor, instances, tick, squash, a late result,
                           processor state
 tests/pipeline/           a pipelined model commits each instruction its latency after its issue on gem5
 tests/print_args/         the example runs on Spike, QEMU and gem5; gem5's latency follows LMUL
@@ -1275,7 +1285,7 @@ run it. The "Reproduce" sections above use them.
 
 ## Status
 
-- Interface: ABI version 13 (`COPROCESSOR_ABI_VERSION`). A simulator refuses a
+- Interface: ABI version 14 (`CP_ABI_VERSION`). A simulator refuses a
   model of another version. Each simulator carries a copy of
   `include/coprocessor.h` (Spike `riscv/coprocessor.h`, gem5
   `src/cpu/minor/coprocessor.h`) that must stay identical to this one;
