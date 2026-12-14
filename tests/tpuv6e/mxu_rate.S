@@ -1,6 +1,6 @@
-# The matrix unit of libtpuv6e.so takes a word a cycle: a vmatmul of four words of singles, one of bfloat16 queued
-# behind it, two weight pushes a cycle each while the input queue empties, and six pops of the twelve rows, the halves
-# of the columns by turns. Sixteen instructions, one cache line.
+# The matrix unit of libtpuv6e.so takes a word a cycle: a vmatmul of four words of bfloat16, a second queued behind
+# it, two weight pushes a cycle each while the input queue empties, and six pops of the sixteen rows, the halves of
+# the columns by turns. Sixteen instructions, one cache line.
     .option norvc
     .text
     .globl main
@@ -13,8 +13,8 @@ main:
     .balign 64
     sf.vc.iv  0x2, 0x0, v1, 3
     sf.vc.iv  0x1, 0x0, v1, 11
-    sf.vc.iv  0x2, 0x0, v1, 4
-    sf.vc.iv  0x0, 0x0, v1, 4
+    sf.vc.iv  0x2, 0x0, v1, 7
+    sf.vc.iv  0x0, 0x0, v1, 7
     sf.vc.iv  0x2, 0x0, v1, 7
     sf.vc.iv  0x0, 0x0, v1, 3
     .rept 2

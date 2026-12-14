@@ -42,7 +42,7 @@ Blocks: `insns()`, widths `pop`, queues `input_queue` and `output_queue`, pipeli
 
 1. The array's finished head moves to the output queue if it has room.
 2. The input queue's visible head enters the array if the array takes it; `rows` counts it.
-3. The head of `insns()` is carried out whole, at most one instruction a cycle (`carry_out`, `:120-170`).
+3. The head of `insns()` is carried out whole, at most one instruction a cycle (`start`, `:120-170`).
 4. `rows_in_flight` adds the array's size.
 
 Carrying out:
@@ -112,8 +112,10 @@ The `rs1` field `[4:0]` and the array number (`rd[3:0]`, or `rs2` for `vpop`, `a
 | `vmatmul` | `0x2200305B` | with `[2]` set first makes the staged weights active; then puts `vl x rows_in_word` input rows in the input queue; clears the held inputs' half. |
 | `vpop` | `0x0800305B` | takes `vl` rows of the lower (`[2]` 0) or upper (1) half of the columns into `vd`; `[3]` adds the next array's row; format 0 writes singles, 1 int32. |
 
-(mask `0xFE00707F`, `:199-203`). `[1:0]` is the format of a word: 0 a single, 1 four int8, 2 four 8-bit floats (E5M2 when
-`rd[4]` is set, else E4M3), 3 two bfloat16; `rows_in_word` is 1, 4, 4, 2 (`:66-70`). A word is 32 bits.
+(mask `0xFE00707F`, `:199-203`). `[1:0]` is the format of a word: 1 four int8, 2 four 8-bit floats (E5M2 when
+`rd[4]` is set, else E4M3), 3 two bfloat16; `rows_in_word` is 4, 4, 2 (`:66-70`). Format 0, a single, is no operand format
+(the matrix unit takes no fp32): a `vmatprep`, `vmatpush` or `vmatmul` of it faults. A `vpop`'s format is another field: 0 writes
+singles, 1 int32. A word is 32 bits.
 
 ### Structure
 
@@ -138,12 +140,12 @@ no upper queue. No block is a statistic.
    - Then the input queue's next word, if the line takes it and the shared `input` width has room for its rows, enters
      the line; `rows` counts `min(word rows, 2 or 1)`.
 2. The head of `insns()` is carried out, and the next, in program order, until one cannot: `while (insns().length() &&
-   carry_out(insns().front()))`. So several instructions complete in one cycle.
+   start(insns().front()))`. So several instructions complete in one cycle.
 3. `rows_in_flight` adds the rows in all lines; `active_cycles` adds 1 if any line holds a row.
 
-### Carrying out an instruction (`carry_out`, `:486-560`)
+### Carrying out an instruction (`start`, `:486-560`)
 
-First `carried()` runs the checks below. A failed check with a reason is a fault; a failed check with no reason (a
+First `can_start()` runs the checks below. A failed check with a reason is a fault; a failed check with no reason (a
 `vmatprep` whose operand's half is held) makes the instruction wait.
 
 - **`vpop`.** Waits for `out.length() >= vl` (and the next array's with `[3]`), `pop` width of `vl` rows, and each array's
@@ -156,18 +158,20 @@ First `carried()` runs the checks below. A failed check with a reason is a fault
 - **`vmatmul`.** Takes an `issue` slot and the array's `input_issue`, waits until `input.available() >= vl x rows_in_word`,
   puts all its rows in the input queue, the first of each entry tagged with the entry's rows (`rows_a_cycle`, `:354-359`):
   a word under `tpu_mxu_word_a_cycle`, else one row; int8 `tpu_mxu_int8_macs_per_pe` times a 16-bit entry. Completes in the
-  cycle. Spike makes each row's output as it enters, after the latch.
+  cycle. Spike makes the outputs of all its rows when it is carried out, after the latch.
 
-Checks, in order (`carried()`, `:390-481`):
+Checks, in order (`can_start()`, `:390-481`):
 
 1. the array is named: `%s: array %u, and the machine has %zu (tpu_mxu_units)`;
 2. a `vpop`: a 32-bit element of format 0 or 1; `[3]` needs a next array; `[2]` needs two registers (messages at `:406-418`);
-3. a `vmatprep` whose operand's half is held waits; a `vmatprep` with one register faults; the element width is 32 bits;
+3. a `vmatprep`, `vmatpush` or `vmatmul` of format 0 faults: `%s: format 0 (singles) is not an operand format; the matrix unit
+   takes int8, 8-bit floats and bfloat16`;
+4. a `vmatprep` whose operand's half is held waits; a `vmatprep` with one register faults; the element width is 32 bits;
    `rd[4]` (E5M2) needs format 2 (`:422-436`);
-4. a `vmatpush`'s `[4:3]` is 1, or 2 with two registers (not 0, not 3: `vmatpush3` is not modelled) (`:441-452`);
-5. with two registers a `vmatpush` or `vmatmul` needs its operand's held half, of the same rows and the same kind
+5. a `vmatpush`'s `[4:3]` is 1, or 2 with two registers (not 0, not 3: `vmatpush3` is not modelled) (`:441-452`);
+6. with two registers a `vmatpush` or `vmatmul` needs its operand's held half, of the same rows and the same kind
    (`:454-464`);
-6. a `vmatmul` that latches needs a pushed weight; one that does not needs a latched one; its inputs' int8-ness must equal
+7. a `vmatmul` that latches needs a pushed weight; one that does not needs a latched one; its inputs' int8-ness must equal
    the weights' (`:469-480`).
 
 The checks run at the head because the instructions ahead have changed the array's state by then; `valid()` is flow
@@ -230,6 +234,6 @@ each the rows held, visible or not, as the instruction entered `insns()` (`:181-
 - **The checks live at the head**, as above.
 - **Output queues take a word whole**: a word of two rows enters both halves' queues only if both have room for both
   rows, so a `vmatmul`'s or an MSA push's rows never split across a stall (`Queue::available()`).
-- **Values are made as the rows enter**: an entering row's outputs are computed when it is pushed into the input queue
-  (`mxu.hpp:622`, `msa.hpp:154`), a latch before the `vmatmul`'s rows (`mxu.hpp:613-617`).
+- **Values are made as the rows enter**: a `vmatmul`'s rows' outputs are computed when its rows are pushed into the input queue
+  (`mxu.hpp:675`, `msa.hpp:154`), a latch before the `vmatmul`'s rows (`mxu.hpp:667-669`).
 - **The line stops only while its finished head cannot move** (`Pipeline`, `include/cp/pipeline.hpp:15-17`, `:129-152`).

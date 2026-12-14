@@ -3,9 +3,10 @@
 // tpu_mxu_word_a_cycle and tpu_mxu_int8_macs_per_pe set its issue slots and its rows a cycle. A key
 // the machine leaves out is the model's Shape. Each array: an input queue -> a line of
 // tpu_mxu_delay_cycles -> one output queue per half of its columns. The field at 19:15: [1:0] what
-// a word holds (0 a single, 1 four int8, 2 four 8-bit floats, 3 two bfloat16), and what a vpop
-// writes (0 singles, 1 int32); [2] which operand a vmatprep is for (0 weights, 1 inputs), whether a
-// vmatmul latches the staged weights, or which half of the columns a vpop takes (0 lower, 1 upper);
+// a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0, a single, is no operand format
+// and faults), and what a vpop writes (0 singles, 1 int32); [2] which operand a vmatprep is for (0
+// weights, 1 inputs), whether a vmatmul latches the staged weights, or which half of the columns a
+// vpop takes (0 lower, 1 upper);
 // [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper). A vpop's [3]: each row is its
 // array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. Format 1: four int8 a
 // word, summed as int32, which a vpop of format 1 writes. sf.vc.iv's rd: [3:0] the array, [4] the
@@ -21,13 +22,23 @@
 #define TPU_MXU_HPP
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
+
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include "machine.hpp"
 #include "values.hpp"
@@ -41,14 +52,12 @@ class Mxu : public cp::Unit {
   using Cycle   = cp::Cycle;
   using Insn    = cp::Insn;
   using Counter = cp::Counter;
-  using Row     = std::vector<float>;
-  using Rows    = std::vector<Row>;
 
  public:
   // `name` is the component as its statistics report it; the model that holds the component says
   // it.
   Mxu(cp::Model &model, const char *name) : cp::Unit(model, name) {
-    for (const cp::Encoding &e : {MATMUL, PUSH, PREP, POP}) {
+    for (const cp::Encoding &e : {VMATMUL, VMATPUSH, VMATPREP, VPOP}) {
       register_insn(e);
     }
   }
@@ -64,9 +73,7 @@ class Mxu : public cp::Unit {
   static constexpr uint32_t LINE_ROWS = 4;
 
   static uint32_t rows_in_word(uint32_t field) {
-    return (field & FORMAT) == 3 ? 2
-           : (field & FORMAT)    ? 4
-                                 : 1;
+    return (field & FORMAT) == 3 ? 2 : 4;
   }
 
   static uint32_t array_of(const cp_insn &insn) {
@@ -139,7 +146,7 @@ class Mxu : public cp::Unit {
 
     insns().configure(2 * (slots + arrays), slots + arrays);
     uint32_t widest = 1;
-    for (uint32_t format = 0; format <= FORMAT; format++) {
+    for (uint32_t format = 1; format <= FORMAT; format++) {
       widest = std::max(widest, rows_a_cycle(format));
     }
     entry_.set_width(widest * arrays);
@@ -164,13 +171,13 @@ class Mxu : public cp::Unit {
   }
 
   // Each array's line hands its finished word on and takes its next; then insns() in order, each
-  // carried out whole (or faulted). active_cycles counts the cycles some line holds a row.
+  // can_start out whole (or faulted). active_cycles counts the cycles some line holds a row.
   void cycle() override {
     uint64_t in_line = 0;
     for (size_t i = 0; i < units_; i++) {
       in_line += arrays_[i]->flow(entry_, rows_, counted_rows(word_a_cycle_));
     }
-    while (insns().length() && carry_out(insns().front())) {
+    while (insns().length() && start(insns().front())) {
       insns().pop();
     }
     rows_in_flight_.add(in_line);
@@ -188,19 +195,19 @@ class Mxu : public cp::Unit {
     }
     const Array &a = *arrays_[which];
     std::printf(", input queue %u", static_cast<uint32_t>(a.input.size()));
-    if (a.upper) {
-      std::printf(", output queues %u and %u", static_cast<uint32_t>(a.lower.size()),
-                  static_cast<uint32_t>(a.upper->size()));
+    if (a.output_upper) {
+      std::printf(", output queues %u and %u", static_cast<uint32_t>(a.output.size()),
+                  static_cast<uint32_t>(a.output_upper->size()));
     } else {
-      std::printf(", output queue %u", static_cast<uint32_t>(a.lower.size()));
+      std::printf(", output queue %u", static_cast<uint32_t>(a.output.size()));
     }
   }
 
   static constexpr uint32_t     FORM = 0xFE00707F;
-  static constexpr cp::Encoding MATMUL{0x2200305B, FORM, "vmatmul"};
-  static constexpr cp::Encoding PUSH{0x2600305B, FORM, "vmatpush"};
-  static constexpr cp::Encoding PREP{0x2A00305B, FORM, "vmatprep"};
-  static constexpr cp::Encoding POP{0x0800305B, FORM, "vpop"};
+  static constexpr cp::Encoding VMATMUL{0x2200305B, FORM, "vmatmul"};
+  static constexpr cp::Encoding VMATPUSH{0x2600305B, FORM, "vmatpush"};
+  static constexpr cp::Encoding VMATPREP{0x2A00305B, FORM, "vmatprep"};
+  static constexpr cp::Encoding VPOP{0x0800305B, FORM, "vpop"};
 
  private:
   enum Operand : uint32_t { WEIGHTS, INPUTS };
@@ -218,20 +225,36 @@ class Mxu : public cp::Unit {
     bool     active_int8   = false;
   };
 
-  // One array's values (Spike): the upper half each operand's vmatprep holds; per column, of
-  // registers x lanes, its weight at each depth as the pushes left them (staged) and as the last
-  // latch took them (active).
+  // The outputs of one vmatmul (Spike), made when it is can_start out: `rows` x `width` 32-bit
+  // words, a single's or an int32's, at [row * width + column].
+  struct Batch {
+    uint32_t              width = 0;
+    std::vector<uint32_t> out;
+  };
+
+  // One array's values (Spike), flat: the upper half each vmatprep holds at [row * lanes + lane];
+  // the weight of each column at each depth at [depth * width + column], as the pushes left them
+  // (staged) and as the last latch took them (active), in the format they are computed in (floats,
+  // int32, or int8 in groups of four depths for the dot product).
   struct Values {
-    Rows upper[2];
-    Rows staged;
-    Rows active;
+    std::vector<float>   upper[2];
+    std::vector<float>   staged;
+    std::vector<float>   active_f32;
+    std::vector<int32_t> active_i32;
+    std::vector<int8_t>  active_i8x4;
+    uint32_t             width = 0;
   };
 
   // A row's outputs: whether its inputs were int8, and (Spike) each column's 32 bits, a single's or
-  // an int32's.
+  // an int32's, from `offset` in its vmatmul's batch, shared by its copies.
   struct Out {
-    bool                  int8 = false;
-    std::vector<uint32_t> bits;
+    bool                   int8 = false;
+    std::shared_ptr<Batch> batch;
+    size_t                 offset = 0;
+
+    uint32_t bits(size_t column) const {
+      return batch->out[offset + column];
+    }
   };
 
   // A row in an input queue: its outputs, and on the first row of an entry the rows that enter the
@@ -255,40 +278,41 @@ class Mxu : public cp::Unit {
           input_issue{mxu, "input_issue", 1},
           pop_issue{mxu, "pop_issue", 1},
           input{mxu, named(i, "input").c_str()},
-          line{mxu, named(i, "line").c_str()},
-          lower{mxu, named(i, halves > 1 ? "lower" : "output").c_str()} {
+          pipeline{mxu, named(i, "line").c_str()},
+          output{mxu, named(i, halves > 1 ? "lower" : "output").c_str()} {
       if (halves > 1) {
-        upper.emplace(mxu, named(i, "upper").c_str());
+        output_upper.emplace(mxu, named(i, "upper").c_str());
       }
     }
 
     void configure(uint64_t stages, uint64_t entries) {
       input.configure(entries);
-      line.configure(stages, 1);
-      lower.configure(entries);
-      if (upper) {
-        upper->configure(entries);
+      pipeline.configure(stages, 1);
+      output.configure(entries);
+      if (output_upper) {
+        output_upper->configure(entries);
       }
     }
 
     cp::Queue<Out> &out(uint32_t half) {
-      return half ? *upper : lower;
+      return half ? *output_upper : output;
     }
 
     const cp::Queue<Out> &out(uint32_t half) const {
-      return half ? *upper : lower;
+      return half ? *output_upper : output;
     }
 
     // The finished word into every output queue, if each has room for all its rows; then the next
     // word in, if the shared input port has room for its rows, counted in `rows_in` up to `counted`
     // an entry. Returns the rows in the line.
     uint64_t flow(cp::Port &entry, Counter &rows_in, uint32_t counted) {
-      if (line.length()) {
-        const uint32_t rows = line.front().rows;
-        if (lower.available() >= rows && (!upper || upper->available() >= rows)) {
-          Word w = line.pop();
+      if (pipeline.length()) {
+        const uint32_t rows = pipeline.front().rows;
+        if (output.available() >= rows && (!output_upper || output_upper->available() >= rows)) {
+          Word w = pipeline.pop();
           for (uint32_t k = 0; k < rows; k++) {
-            if ((upper && !upper->push(w.out[k])) || !lower.push(std::move(w.out[k]))) {
+            if ((output_upper && !output_upper->push(w.out[k])) ||
+                !output.push(std::move(w.out[k]))) {
               std::abort();
             }
           }
@@ -296,14 +320,14 @@ class Mxu : public cp::Unit {
         }
       }
 
-      if (input.length() && line.available() && entry.utilize(input.front().word)) {
+      if (input.length() && pipeline.available() && entry.utilize(input.front().word)) {
         Word w{input.front().word, {}};
         for (uint32_t k = 0; k < w.rows; k++) {
           w.out[k] = input.pop().out;
         }
         rows_in.add(std::min(w.rows, counted));
         in_line += w.rows;
-        if (!line.push(std::move(w))) {
+        if (!pipeline.push(std::move(w))) {
           std::abort();
         }
       }
@@ -318,12 +342,12 @@ class Mxu : public cp::Unit {
     cp::Port                    input_issue;
     cp::Port                    pop_issue;
     cp::Queue<Input>             input;
-    cp::Pipeline<Word>           line;
-    cp::Queue<Out>               lower;
-    std::optional<cp::Queue<Out>> upper;
-    State                        state;
-    Values                       values;
-    uint64_t                     in_line = 0;
+    cp::Pipeline<Word>           pipeline;
+    cp::Queue<Out>               output;
+    std::optional<cp::Queue<Out>> output_upper;
+    State                   state;
+    Values                  values;
+    uint64_t                in_line = 0;
   };
 
   static bool is(const cp_insn &insn, const cp::Encoding &e) {
@@ -331,7 +355,7 @@ class Mxu : public cp::Unit {
   }
 
   static bool is_pop(const cp_insn &insn) {
-    return is(insn, POP);
+    return is(insn, VPOP);
   }
 
   static bool e5m2(const cp_insn &insn) {
@@ -345,7 +369,7 @@ class Mxu : public cp::Unit {
 
   // The name of what an operand's words hold.
   static const char *kind_name(uint32_t kind) {
-    static const char *const names[] = {"singles", "int8", "E4M3", "bfloat16", "", "", "E5M2", ""};
+    static const char *const names[] = {"", "int8", "E4M3", "bfloat16", "", "", "E5M2", ""};
     return names[kind & 7];
   }
 
@@ -385,15 +409,15 @@ class Mxu : public cp::Unit {
     return false;
   }
 
-  // Whether the instruction is ever carried out, its checks (of its fields, then of its array's
+  // Whether the instruction is ever can_start out, its checks (of its fields, then of its array's
   // state) in their order; the first that fails is `why`.
-  bool carried(const Insn &insn, std::string &why) const {
+  bool can_start(const Insn &insn, std::string &why) const {
     const uint32_t field  = cp::rs1(insn);
     const uint32_t sew    = insn.sew_bits;
     const uint32_t format = field & FORMAT;
     const uint32_t which  = array_of(insn);
-    const bool     prep   = is(insn, PREP);
-    const bool     push   = is(insn, PUSH);
+    const bool     prep   = is(insn, VMATPREP);
+    const bool     push   = is(insn, VMATPUSH);
     const char    *what   = is_pop(insn) ? "vpop"
                             : prep       ? "vmatprep"
                             : push       ? "vmatpush"
@@ -418,6 +442,11 @@ class Mxu : public cp::Unit {
                 "vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not");
     }
 
+    if (format == 0) {
+      return no(why,
+                "%s: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16",
+                what);
+    }
     const State   &s       = arrays_[which]->state;
     const Operand  operand = !prep && !push ? INPUTS : prep && (field & SECOND) ? INPUTS : WEIGHTS;
     if (prep && s.held[operand]) {
@@ -480,12 +509,12 @@ class Mxu : public cp::Unit {
               kind_name(kind(insn)), weights_int8 ? "int8" : "not int8");
   }
 
-  // The head of insns(), carried out whole in this cycle when its slots, its rows and its room
+  // The head of insns(), can_start out whole in this cycle when its slots, its rows and its room
   // allow: a vpop takes its rows of one output queue through the pop port, a vmatmul puts its rows
   // in the input queue. True once it completed, or faulted.
-  bool carry_out(const Insn &insn) {
+  bool start(const Insn &insn) {
     std::string why;
-    if (!carried(insn, why)) {
+    if (!can_start(insn, why)) {
       return why.empty() ? false : (fail(insn, why), true);
     }
     const uint32_t field = cp::rs1(insn);
@@ -496,14 +525,14 @@ class Mxu : public cp::Unit {
       const uint32_t  half = field & SECOND ? 1 : 0;
       const bool      int8 = (field & FORMAT) == INT8;
       cp::Queue<Out> &out  = a.out(half);
-      if (out.size() < vl && !a.input.size() && a.line.idle()) {
+      if (out.size() < vl && !a.input.size() && a.pipeline.idle()) {
         fail(insn, message("vpop: %u rows asked of the %s half, %zu computed", vl,
                            half ? "upper" : "lower", static_cast<size_t>(out.size())));
         return true;
       }
       Array *const          next = field & ADD ? &*arrays_[array_of(insn) + 1] : nullptr;
       cp::Queue<Out> *const more = next ? &next->out(half) : nullptr;
-      if (more && more->size() < vl && !next->input.size() && next->line.idle()) {
+      if (more && more->size() < vl && !next->input.size() && next->pipeline.idle()) {
         fail(insn,
              message("vpop: %u rows asked of the next array's %s half, %zu computed", vl,
                      half ? "upper" : "lower", static_cast<size_t>(more->size())));
@@ -517,40 +546,56 @@ class Mxu : public cp::Unit {
         std::abort();
       }
 
-      for (uint32_t i = 0; i < vl; i++) {
-        const Out row   = out.pop();
-        const Out added = more ? more->pop() : Out{int8, {}};
-        if (row.int8 != int8 || added.int8 != int8) {
-          fail(insn,
-               message("vpop: format %u writes %s, and its row %u is of %s inputs",
-                       field & FORMAT, int8 ? "int32" : "singles", i,
-                       int8 ? "float" : "int8"));
-          return true;
-        }
-        if (functional()) {
-          const cp::ExecContext &ctx = this->ctx();
-          for (uint32_t lane = 0, first = half ? ctx.num_lanes() : 0; lane < ctx.num_lanes();
-               lane++) {
-            put<uint32_t>(ctx, lane, cp::rd(insn), i,
-                          more ? sum(row.bits[first + lane], added.bits[first + lane], int8)
-                               : row.bits[first + lane]);
+      std::vector<Out> rows;
+      std::vector<Out> added;
+      rows.reserve(vl);
+      if (more) {
+        added.reserve(vl);
+      }
+      uint32_t wrong = vl;
+      for (uint32_t i = 0; i < vl && wrong == vl; i++) {
+        Out row    = out.pop();
+        Out second = more ? more->pop() : Out{int8, {}};
+        if (row.int8 != int8 || second.int8 != int8) {
+          wrong = i;
+        } else {
+          rows.push_back(std::move(row));
+          if (more) {
+            added.push_back(std::move(second));
           }
         }
+      }
+      if (functional()) {
+        const cp::ExecContext &ctx = this->ctx();
+        for (uint32_t lane = 0, first = half ? ctx.num_lanes() : 0; lane < ctx.num_lanes();
+             lane++) {
+          uint32_t *words = ctx.vreg_mut<uint32_t>(lane, cp::rd(insn));
+          for (uint32_t i = 0; i < rows.size(); i++) {
+            words[i] = more ? sum(rows[i].bits(first + lane), added[i].bits(first + lane), int8)
+                            : rows[i].bits(first + lane);
+          }
+        }
+      }
+      if (wrong != vl) {
+        fail(insn, message("vpop: format %u writes %s, and its row %u is of %s inputs",
+                           field & FORMAT, int8 ? "int32" : "singles", wrong,
+                           int8 ? "float" : "int8"));
+        return true;
       }
       complete(insn);
       return true;
     }
 
-    const bool      weights = is(insn, PUSH) || (is(insn, PREP) && !(field & SECOND));
+    const bool      weights = is(insn, VMATPUSH) || (is(insn, VMATPREP) && !(field & SECOND));
     cp::Port      &slot    = weights ? a.weight_issue : a.input_issue;
     const uint64_t  rows    = uint64_t{vl} * rows_in_word(field);
-    if (!issue_.available() || (is(insn, MATMUL) && a.input.available() < rows) ||
+    if (!issue_.available() || (is(insn, VMATMUL) && a.input.available() < rows) ||
         !slot.utilize(1) || !issue_.utilize(1)) {
       return false;
     }
-    if (is(insn, PREP)) {
+    if (is(insn, VMATPREP)) {
       prep(insn, a, weights ? WEIGHTS : INPUTS, rows);
-    } else if (is(insn, PUSH)) {
+    } else if (is(insn, VMATPUSH)) {
       push(insn, a);
     } else {
       matmul(insn, a, rows);
@@ -566,8 +611,8 @@ class Mxu : public cp::Unit {
     a.state.rows[operand] = rows;
     a.state.kind[operand] = kind(insn);
     if (functional()) {
-      const cp::ExecContext &ctx = this->ctx();
-      a.values.upper[operand]    = operand_rows(ctx, insn);
+      Values &v = a.values;
+      operand_rows(ctx(), insn, v.upper[operand]);
     }
   }
 
@@ -575,52 +620,56 @@ class Mxu : public cp::Unit {
   // down as many depths, past its last is gone, and the rows take its top in their order. Nothing
   // enters the array.
   void push(const Insn &insn, Array &a) {
-    const uint32_t half = (cp::rs1(insn) & DEPTH) >> 3;
     if (functional()) {
-      const cp::ExecContext &ctx   = this->ctx();
-      const Rows             lower = operand_rows(ctx, insn);
-      Values                &v     = a.values;
-      const Rows             upper = registers_ > 1 ? v.upper[WEIGHTS] : Rows{};
-      const uint32_t         lanes = ctx.num_lanes();
-      const uint32_t         width = registers_ * lanes;
-      const size_t           rows  = lower[0].size();
-      const size_t           top   = half == 1 ? 0 : lanes;
-      if (v.staged.empty()) {
-        v.staged.assign(width, Row(width));
-      }
-      for (uint32_t column = 0; column < width; column++) {
-        float *weight = &v.staged[column][top];
-        for (size_t depth = lanes; depth-- > rows;) {
-          weight[depth] = weight[depth - rows];
-        }
-        for (size_t row = 0; row < rows && row < lanes; row++) {
-          weight[row] = column < lanes ? lower[column][row] : upper[column - lanes][row];
-        }
-      }
+      stage(ctx(), insn, a.values, (cp::rs1(insn) & DEPTH) >> 3);
     }
-    a.state.held[WEIGHTS]  = false;
-    a.state.pushed         = true;
-    a.state.staged_int8    = (cp::rs1(insn) & FORMAT) == INT8;
+    a.state.held[WEIGHTS] = false;
+    a.state.pushed        = true;
+    a.state.staged_int8   = (cp::rs1(insn) & FORMAT) == INT8;
   }
 
-  // vmatmul: one that latches first makes the staged weights the active; then its vl words of 1, 2
-  // or 4 rows enter the input queue, each row's outputs made as it enters (output()), rows_a_cycle
-  // of them one entry.
-  void matmul(const Insn &insn, Array &a, uint64_t rows) {
-    const uint32_t field = cp::rs1(insn);
-    const uint32_t word  = rows_a_cycle(field & FORMAT);
-    const bool     latch = field & LATCH;
-    if (functional()) {
-      if (latch) {
-        a.values.active = a.values.staged;
+  // The values of a push: the rows into the flat staged weights.
+  void stage(const cp::ExecContext &ctx, const Insn &insn, Values &v, uint32_t half) const {
+    const uint32_t lanes  = ctx.num_lanes();
+    const uint32_t width  = registers_ * lanes;
+    const uint32_t format = cp::rs1(insn) & FORMAT;
+    const size_t   rows   = size_t{insn.vl} * rows_in_word(format);
+    const size_t   top    = half == 1 ? 0 : lanes;
+    const size_t   kept   = std::min<size_t>(rows, lanes);
+    if (v.staged.empty()) {
+      v.staged.assign(size_t{width} * width, 0.0f);
+      v.width = width;
+    }
+    float *block = v.staged.data() + top * width;
+    if (rows < lanes) {
+      std::memmove(block + rows * width, block, (lanes - rows) * width * sizeof(float));
+    }
+    for (uint32_t lane = 0; lane < lanes; lane++) {
+      gather(ctx, insn, lane, block + lane, width, kept);
+    }
+    if (registers_ > 1) {
+      for (size_t row = 0; row < kept; row++) {
+        std::copy_n(&v.upper[WEIGHTS][row * lanes], lanes, block + row * width + lanes);
       }
     }
-    for (uint64_t row = 0; row < rows; row++) {
-      Input in{row % word ? 0 : word, {(field & FORMAT) == INT8, {}}};
-      if (functional()) {
-        const cp::ExecContext &ctx = this->ctx();
-        in.out.bits                = output(ctx, insn, a, row);
+  }
+
+  // vmatmul: one that latches first makes the staged weights the active; then its outputs are made
+  // and its vl words of 1, 2 or 4 rows enter the input queue, rows_a_cycle of them one entry.
+  void matmul(const Insn &insn, Array &a, uint64_t rows) {
+    const uint32_t         field = cp::rs1(insn);
+    const uint32_t         word  = rows_a_cycle(field & FORMAT);
+    const bool             latch = field & LATCH;
+    std::shared_ptr<Batch> batch;
+    if (functional()) {
+      if (latch) {
+        latch_weights(a);
       }
+      batch = make_batch(ctx(), insn, a, rows);
+    }
+    for (uint64_t row = 0; row < rows; row++) {
+      Input in{row % word ? 0 : word,
+               {(field & FORMAT) == INT8, batch, batch ? row * batch->width : 0}};
       if (!a.input.push(std::move(in))) {
         std::abort();
       }
@@ -632,78 +681,416 @@ class Mxu : public cp::Unit {
     }
   }
 
-  static float word_element(uint32_t word, uint32_t slot, uint32_t format, bool e5m2) {
-    if (format == 0) {
-      float value;
-      std::memcpy(&value, &word, sizeof value);
-      return value;
-    }
-    if (format == INT8) {
-      return static_cast<int8_t>(word >> (8 * slot));
-    }
-    if (format == 2) {
-      return fp8_to_float(static_cast<uint8_t>(word >> (8 * slot)), e5m2 ? E5M2 : E4M3);
-    }
-    return bf16_to_float(static_cast<uint16_t>(word >> (16 * slot)));
+  // The floats of the 8-bit formats' 256 bytes, E4M3 then E5M2, made once.
+  static const float *fp8_table(bool e5m2) {
+    static const std::vector<float> table = [] {
+      std::vector<float> t(512);
+      for (uint32_t byte = 0; byte < 256; byte++) {
+        t[byte]       = fp8_to_float(static_cast<uint8_t>(byte), E4M3);
+        t[256 + byte] = fp8_to_float(static_cast<uint8_t>(byte), E5M2);
+      }
+      return t;
+    }();
+    return table.data() + (e5m2 ? 256 : 0);
   }
 
-  // An int8 value as word_element holds it; 0 for what no int8 is (a weight a float tile left at a
-  // depth no int8 push reached).
-  static int32_t int8_of(float value) {
-    return value >= -128 && value <= 127 ? static_cast<int32_t>(value) : 0;
-  }
-
-  // The rows of one register group, per lane.
-  static Rows operand_rows(const cp::ExecContext &ctx, const Insn &insn) {
-    const uint32_t format = cp::rs1(insn) & FORMAT;
-    const uint32_t pack   = rows_in_word(format);
-    Rows           rows(ctx.num_lanes(), Row(uint64_t{insn.vl} * pack));
-    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
-      for (uint32_t i = 0; i < insn.vl; i++) {
-        for (uint32_t slot = 0; slot < pack; slot++) {
-          rows[lane][i * pack + slot] =
-              word_element(get<uint32_t>(ctx, lane, cp::rs2(insn), i), slot, format, e5m2(insn));
+  // One lane's words of an operand as floats, `PACK` rows a word, row r at dst[r * stride], the
+  // first `limit` rows only.
+  template <uint32_t PACK, class C>
+  static void gather_rows(const cp::ExecContext &ctx, const Insn &insn, uint32_t lane, float *dst,
+                          size_t stride, size_t limit, C convert) {
+    const uint32_t *words = ctx.vreg<uint32_t>(lane, cp::rs2(insn));
+    for (uint32_t i = 0; i < insn.vl; i++) {
+      for (uint32_t slot = 0; slot < PACK; slot++) {
+        const size_t row = size_t{i} * PACK + slot;
+        if (row < limit) {
+          dst[row * stride] = convert(words[i], slot);
         }
       }
     }
-    return rows;
   }
 
-  // Row `row` of a vmatmul's input, as it enters: a column's output is its active weights times the
-  // row, one input vector of registers x lanes, the lower lanes from vs2 and the upper from the
-  // vmatprep the vmatmul took. Each column's 32 bits: a single, or of int8 inputs an int32.
-  std::vector<uint32_t> output(const cp::ExecContext &ctx, const Insn &insn, const Array &array,
-                               uint64_t row) const {
+  // One lane's words of an operand as floats, each read by a loop of its own format.
+  static void gather(const cp::ExecContext &ctx, const Insn &insn, uint32_t lane, float *dst,
+                     size_t stride, size_t limit) {
+    switch (cp::rs1(insn) & FORMAT) {
+      case INT8:
+        gather_rows<4>(ctx, insn, lane, dst, stride, limit, [](uint32_t word, uint32_t slot) {
+          return static_cast<float>(static_cast<int8_t>(word >> (8 * slot)));
+        });
+        break;
+      case 2: {
+        const float *table = fp8_table(e5m2(insn));
+        gather_rows<4>(ctx, insn, lane, dst, stride, limit, [table](uint32_t word, uint32_t slot) {
+          return table[(word >> (8 * slot)) & 0xff];
+        });
+        break;
+      }
+      default:
+        gather_rows<2>(ctx, insn, lane, dst, stride, limit, [](uint32_t word, uint32_t slot) {
+          return bf16_to_float(static_cast<uint16_t>(word >> (16 * slot)));
+        });
+    }
+  }
+
+  // An int8 value as a float tile holds it; 0 for what no int8 is (a weight a float tile left at a
+  // depth no int8 push reached).
+  static int32_t float_to_int8(float value) {
+    return value >= -128 && value <= 127 ? static_cast<int32_t>(value) : 0;
+  }
+
+  // The rows of one register group, flat at [row * lanes + lane].
+  static void operand_rows(const cp::ExecContext &ctx, const Insn &insn,
+                           std::vector<float> &rows) {
+    const uint32_t lanes = ctx.num_lanes();
+    rows.resize(size_t{insn.vl} * rows_in_word(cp::rs1(insn) & FORMAT) * lanes);
+    for (uint32_t lane = 0; lane < lanes; lane++) {
+      gather(ctx, insn, lane, rows.data() + lane, lanes, rows.size() / lanes);
+    }
+  }
+
+  // The latch: the staged weights become the active, in the format they are computed in.
+  void latch_weights(Array &a) const {
+    Values        &v     = a.values;
+    const uint32_t width = v.width;
+    if (!a.state.staged_int8) {
+      v.active_f32 = v.staged;
+      v.active_i32.clear();
+      v.active_i8x4.clear();
+      return;
+    }
+
+    if (!HAS_SDOT || width % 16 != 0) {
+      v.active_i8x4.clear();
+      v.active_i32.resize(v.staged.size());
+      for (size_t i = 0; i < v.staged.size(); i++) {
+        v.active_i32[i] = float_to_int8(v.staged[i]);
+      }
+      return;
+    }
+
+    v.active_i32.clear();
+    v.active_i8x4.resize(v.staged.size());
+    for (size_t k = 0; k < width; k++) {
+      for (size_t c = 0; c < width; c++) {
+        v.active_i8x4[(k / 4 * width + c) * 4 + k % 4] =
+            static_cast<int8_t>(float_to_int8(v.staged[k * width + c]));
+      }
+    }
+  }
+
+  typedef int32_t  I4 __attribute__((vector_size(16), aligned(4), may_alias));
+  typedef uint32_t U4 __attribute__((vector_size(16), aligned(4), may_alias));
+
+  // RR rows of int8 inputs times the weights, the products as int32 summed wrapping as an int32
+  // accumulator does, 8 columns at a time.
+  template <int RR>
+  static void micro_kernel_int8(const int32_t *in, const int32_t *w, uint32_t *out, uint32_t depth,
+                        uint32_t width) {
+    uint32_t c = 0;
+    for (; c + 8 <= width; c += 8) {
+      U4 acc[RR][2] = {};
+      for (uint32_t k = 0; k < depth; k++) {
+        const I4 w0 = *reinterpret_cast<const I4 *>(w + size_t(k) * width + c);
+        const I4 w1 = *reinterpret_cast<const I4 *>(w + size_t(k) * width + c + 4);
+        for (int r = 0; r < RR; r++) {
+          const int32_t x = in[size_t(r) * depth + k];
+          const I4      a = {x, x, x, x};
+          acc[r][0]       = acc[r][0] + (U4)(a * w0);
+          acc[r][1]       = acc[r][1] + (U4)(a * w1);
+        }
+      }
+      for (int r = 0; r < RR; r++) {
+        std::memcpy(out + size_t(r) * width + c, acc[r], sizeof acc[r]);
+      }
+    }
+    for (; c < width; c++) {
+      for (int r = 0; r < RR; r++) {
+        uint32_t sum = 0;
+        for (uint32_t k = 0; k < depth; k++) {
+          sum += static_cast<uint32_t>(in[size_t(r) * depth + k] * w[size_t(k) * width + c]);
+        }
+        out[size_t(r) * width + c] = sum;
+      }
+    }
+  }
+
+#if defined(__aarch64__)
+  // aarch64 needs the NEON dot product (built with -march=armv8.2-a+dotprod); a width that is not
+  // a multiple of 16 takes micro_kernel_int8 on int32 weights.
+  static constexpr bool HAS_SDOT = true;
+
+  // RR rows of int8 inputs, four to a word, times weights as [depth / 4][column][4 depths], 16
+  // columns at a time: sdot sums four products into an int32, and integer sums wrap the same in
+  // any order.
+  template <int RR>
+  static void micro_kernel_sdot(const int8_t *in, const int8_t *w, uint32_t *out, uint32_t depth,
+                                uint32_t width) {
+    for (uint32_t c = 0; c < width; c += 16) {
+      int32x4_t acc[RR][4] = {};
+      for (uint32_t k = 0; k < depth / 4; k++) {
+        const int8_t   *weight = w + (size_t{k} * width + c) * 4;
+        const int8x16_t w0     = vld1q_s8(weight);
+        const int8x16_t w1     = vld1q_s8(weight + 16);
+        const int8x16_t w2     = vld1q_s8(weight + 32);
+        const int8x16_t w3     = vld1q_s8(weight + 48);
+        for (int r = 0; r < RR; r++) {
+          int32_t four;
+          std::memcpy(&four, in + (size_t(r) * (depth / 4) + k) * 4, sizeof four);
+          const int8x16_t a = vreinterpretq_s8_s32(vdupq_n_s32(four));
+          acc[r][0]         = vdotq_s32(acc[r][0], w0, a);
+          acc[r][1]         = vdotq_s32(acc[r][1], w1, a);
+          acc[r][2]         = vdotq_s32(acc[r][2], w2, a);
+          acc[r][3]         = vdotq_s32(acc[r][3], w3, a);
+        }
+      }
+      for (int r = 0; r < RR; r++) {
+        for (int j = 0; j < 4; j++) {
+          vst1q_s32(reinterpret_cast<int32_t *>(out + size_t(r) * width + c + 4 * j), acc[r][j]);
+        }
+      }
+    }
+  }
+
+  // The dot-product tile over `rows` rows: blocks of four, then the rest in one block.
+  static void micro_kernel_sdot_rows(const int8_t *in, const int8_t *w, uint32_t *out, uint32_t depth,
+                            uint32_t width, size_t rows) {
+    size_t row = 0;
+    for (; row + 4 <= rows; row += 4) {
+      micro_kernel_sdot<4>(in + row * depth, w, out + row * width, depth, width);
+    }
+    switch (rows - row) {
+      case 3:
+        micro_kernel_sdot<3>(in + row * depth, w, out + row * width, depth, width);
+        break;
+      case 2:
+        micro_kernel_sdot<2>(in + row * depth, w, out + row * width, depth, width);
+        break;
+      case 1:
+        micro_kernel_sdot<1>(in + row * depth, w, out + row * width, depth, width);
+        break;
+      default:
+        break;
+    }
+  }
+#else
+  static constexpr bool HAS_SDOT = false;
+#endif
+
+#if defined(__aarch64__)
+  static constexpr int MICRO_ROWS    = 8;
+  static constexpr int MICRO_COLUMNS = 8;
+
+  // RR rows of inputs times 8 columns of weights, row r of `in` at in[r * depth]: fused
+  // multiply-adds on NEON.
+  template <int RR>
+  static void micro_block(const float *in, uint32_t depth, const float *w, size_t w_stride,
+                          uint32_t *out, size_t out_stride) {
+    float32x4_t acc[RR][2] = {};
+    for (uint32_t k = 0; k < depth; k++) {
+      const float32x4_t w0 = vld1q_f32(w + size_t(k) * w_stride);
+      const float32x4_t w1 = vld1q_f32(w + size_t(k) * w_stride + 4);
+      for (int r = 0; r < RR; r++) {
+        const float32x4_t a = vdupq_n_f32(in[size_t(r) * depth + k]);
+        acc[r][0] = vfmaq_f32(acc[r][0], a, w0);
+        acc[r][1] = vfmaq_f32(acc[r][1], a, w1);
+      }
+    }
+    for (int r = 0; r < RR; r++) {
+      vst1q_f32(reinterpret_cast<float *>(out + size_t(r) * out_stride), acc[r][0]);
+      vst1q_f32(reinterpret_cast<float *>(out + size_t(r) * out_stride + 4), acc[r][1]);
+    }
+  }
+#elif defined(__x86_64__)
+  static constexpr int MICRO_ROWS    = 6;
+  static constexpr int MICRO_COLUMNS = 16;
+
+  // The block on x86-64 with AVX2 and FMA (built with -mavx2 -mfma): 16 columns of two 8-lane
+  // vectors, 6 rows at a time.
+  template <int RR>
+  static void micro_block(const float *in, uint32_t depth, const float *w, size_t w_stride,
+                          uint32_t *out, size_t out_stride) {
+    __m256 acc[RR][2];
+    for (int r = 0; r < RR; r++) {
+      acc[r][0] = _mm256_setzero_ps();
+      acc[r][1] = _mm256_setzero_ps();
+    }
+    for (uint32_t k = 0; k < depth; k++) {
+      const __m256 w0 = _mm256_loadu_ps(w + size_t(k) * w_stride);
+      const __m256 w1 = _mm256_loadu_ps(w + size_t(k) * w_stride + 8);
+      for (int r = 0; r < RR; r++) {
+        const __m256 a = _mm256_set1_ps(in[size_t(r) * depth + k]);
+        acc[r][0] = _mm256_fmadd_ps(a, w0, acc[r][0]);
+        acc[r][1] = _mm256_fmadd_ps(a, w1, acc[r][1]);
+      }
+    }
+    for (int r = 0; r < RR; r++) {
+      _mm256_storeu_ps(reinterpret_cast<float *>(out + size_t(r) * out_stride), acc[r][0]);
+      _mm256_storeu_ps(reinterpret_cast<float *>(out + size_t(r) * out_stride + 8), acc[r][1]);
+    }
+  }
+#else
+#error "the MXU needs aarch64, or x86-64 with AVX2 and FMA"
+#endif
+
+  template <int RR>
+  static void micro_kernel(const float *in, const float *w, uint32_t *out, uint32_t depth,
+                           uint32_t width) {
+    uint32_t c = 0;
+    for (; c + MICRO_COLUMNS <= width; c += MICRO_COLUMNS) {
+      micro_block<RR>(in, depth, w + c, width, out + c, width);
+    }
+    if (c < width) {
+      micro_tail<RR, MICRO_COLUMNS>(micro_block<RR>, in, w, out, depth, width, c);
+    }
+  }
+
+  // The columns [c, width) a block of NR does not fill: the weights copied into a strip of NR
+  // columns padded with zeros, the block run on it, and the columns that exist copied out.
+  template <int RR, int NR>
+  static void micro_tail(void (*block)(const float *, uint32_t, const float *, size_t, uint32_t *,
+                                       size_t),
+                         const float *in, const float *w, uint32_t *out, uint32_t depth,
+                         uint32_t width, uint32_t c) {
+    const uint32_t     n = width - c;
+    std::vector<float> strip(size_t{depth} * NR, 0.0f);
+    for (uint32_t k = 0; k < depth; k++) {
+      std::copy_n(w + size_t(k) * width + c, n, strip.data() + size_t(k) * NR);
+    }
+    uint32_t block_out[RR * NR];
+    block(in, depth, strip.data(), NR, block_out, NR);
+    for (int r = 0; r < RR; r++) {
+      std::memcpy(out + size_t(r) * width + c, block_out + r * NR, n * sizeof(uint32_t));
+    }
+  }
+
+  // The buffers a call looks up once: they only grow and belong to no model.
+  template <class T>
+  static std::vector<T> &scratch() {
+    static thread_local std::vector<T> buffer;
+    return buffer;
+  }
+
+  template <int N, class K>
+  static void rest_rows(size_t left, size_t row, K &kernel) {
+    if (left == N) {
+      kernel(std::integral_constant<int, N>(), row);
+    } else if constexpr (N > 1) {
+      rest_rows<N - 1>(left, row, kernel);
+    }
+  }
+
+  // kernel(std::integral_constant<int, n>, first row) for the blocks of RT rows, then for the rest
+  // in one block.
+  template <int RT, class K>
+  static void by_rows(size_t rows, K kernel) {
+    size_t row = 0;
+    for (; row + RT <= rows; row += RT) {
+      kernel(std::integral_constant<int, RT>(), row);
+    }
+    if (row < rows) {
+      rest_rows<RT - 1>(rows - row, row, kernel);
+    }
+  }
+
+  // A vmatmul's outputs: its inputs read from the registers (and the vmatprep's upper half) as the
+  // rows of its input vector, int8 as bytes by a four-lane transpose and floats gathered and
+  // checked, then summed under the active weights.
+  std::shared_ptr<Batch> make_batch(const cp::ExecContext &ctx, const Insn &insn,
+                                    const Array &array, uint64_t rows) const {
     const Values  &v      = array.values;
     const uint32_t lanes  = ctx.num_lanes();
     const uint32_t width  = registers_ * lanes;
     const uint32_t format = cp::rs1(insn) & FORMAT;
-    const uint32_t pack   = rows_in_word(format);
-    const uint32_t word   = static_cast<uint32_t>(row / pack);
-    const uint32_t slot   = static_cast<uint32_t>(row % pack);
-    Row                   input(width);
-    std::vector<uint32_t> out(width);
-    for (uint32_t k = 0; k < width; k++) {
-      input[k] = k < lanes ? word_element(get<uint32_t>(ctx, k, cp::rs2(insn), word), slot, format,
-                                          e5m2(insn))
-                           : v.upper[INPUTS][k - lanes][row];
-    }
-    for (uint32_t column = 0; column < width; column++) {
-      if (format == INT8) {
-        uint32_t sum = 0;
-        for (uint32_t k = 0; k < width; k++) {
-          sum += static_cast<uint32_t>(int8_of(input[k]) * int8_of(v.active[column][k]));
+    auto           batch  = std::make_shared<Batch>();
+    batch->width          = width;
+    batch->out.resize(rows * width);
+    if (format == INT8) {
+      std::vector<int8_t> &input = scratch<int8_t>();
+      input.assign(rows * width, 0);
+      int8_t                *bytes = input.data();
+      uint32_t               lane  = 0;
+      std::vector<uint32_t> &t     = scratch<uint32_t>();
+      for (; lane + 4 <= lanes; lane += 4) {
+        t.resize(size_t{4} * insn.vl);
+        for (uint32_t q = 0; q < 4; q++) {
+          const uint32_t *words = ctx.vreg<uint32_t>(lane + q, cp::rs2(insn));
+          std::copy(words, words + insn.vl, t.begin() + q * insn.vl);
         }
-        out[column] = sum;
-        continue;
+        for (uint32_t i = 0; i < insn.vl; i++) {
+          for (uint32_t slot = 0; slot < 4; slot++) {
+            uint32_t four = 0;
+            for (uint32_t q = 0; q < 4; q++) {
+              four |= ((t[q * insn.vl + i] >> (8 * slot)) & 0xff) << (8 * q);
+            }
+            std::memcpy(bytes + (size_t{i} * 4 + slot) * width + lane, &four, 4);
+          }
+        }
       }
-      float sum = 0;
-      for (uint32_t k = 0; k < width; k++) {
-        sum = multiply_add(sum, input[k], v.active[column][k]);
+      for (; lane < lanes; lane++) {
+        const uint32_t *words = ctx.vreg<uint32_t>(lane, cp::rs2(insn));
+        for (uint32_t i = 0; i < insn.vl; i++) {
+          for (uint32_t slot = 0; slot < 4; slot++) {
+            bytes[(size_t{i} * 4 + slot) * width + lane] =
+                static_cast<int8_t>(words[i] >> (8 * slot));
+          }
+        }
       }
-      std::memcpy(&out[column], &sum, sizeof sum);
+      if (registers_ > 1) {
+        for (size_t row = 0; row < rows; row++) {
+          for (uint32_t j = 0; j < lanes; j++) {
+            bytes[row * width + lanes + j] =
+                static_cast<int8_t>(float_to_int8(v.upper[INPUTS][row * lanes + j]));
+          }
+        }
+      }
+      micro_kernels_int8(v, bytes, rows, width, batch->out.data());
+      return batch;
     }
-    return out;
+
+    std::vector<float> &input = scratch<float>();
+    input.resize(rows * width);
+    float *in = input.data();
+    for (uint32_t lane = 0; lane < lanes; lane++) {
+      gather(ctx, insn, lane, in + lane, width, rows);
+    }
+    if (registers_ > 1) {
+      for (size_t row = 0; row < rows; row++) {
+        std::copy_n(&v.upper[INPUTS][row * lanes], lanes, in + row * width + lanes);
+      }
+    }
+    micro_kernels(v, in, rows, width, batch->out.data());
+    return batch;
+  }
+
+  // The outputs of `rows` rows of floats, [row * width + column], a single each: by the micro
+  // kernels in blocks of rows, each product and add one fused multiply-add.
+  static void micro_kernels(const Values &v, const float *in, size_t rows, uint32_t width,
+                            uint32_t *out) {
+    const float *w = v.active_f32.data();
+    by_rows<MICRO_ROWS>(rows, [&](auto n, size_t row) {
+      micro_kernel<decltype(n)::value>(in + row * width, w, out + row * width, width, width);
+    });
+  }
+
+  // The same for int8 inputs: an int32 each, the sum wrapping as an int32 accumulator does.
+  static void micro_kernels_int8(const Values &v, const int8_t *bytes, size_t rows, uint32_t width,
+                        uint32_t *out) {
+#if defined(__aarch64__)
+    if (!v.active_i8x4.empty()) {
+      micro_kernel_sdot_rows(bytes, v.active_i8x4.data(), out, width, width, rows);
+      return;
+    }
+#endif
+    std::vector<int32_t> &unpacked = scratch<int32_t>();
+    unpacked.resize(rows * width);
+    for (size_t i = 0; i < rows * width; i++) {
+      unpacked[i] = bytes[i];
+    }
+    by_rows<4>(rows, [&](auto n, size_t row) {
+      micro_kernel_int8<decltype(n)::value>(unpacked.data() + row * width, v.active_i32.data(),
+                                    out + row * width, width, width);
+    });
   }
 
   static constexpr const char *LANES_KEY     = "vpu_num_lanes";

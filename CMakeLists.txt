@@ -36,6 +36,17 @@ cp_add_model(tpuv3 examples/tpuv3/tpuv3.cc)
 # examples/tpuv6e and examples/tpuv3 are the tpu example's units, its matrix unit among them, as tpu/<unit>.hpp.
 target_include_directories(tpuv6e PRIVATE examples)
 target_include_directories(tpuv3 PRIVATE examples)
+# -ffp-contract=off keeps the other units' sums a product rounded, then a sum rounded; the matrix unit's own fused multiply-adds are written out.
+target_compile_options(tpuv6e PRIVATE -ffp-contract=off)
+target_compile_options(tpuv3 PRIVATE -ffp-contract=off)
+# The matrix unit needs AVX2 and FMA on x86-64, and the dot product (sdot) on aarch64.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  target_compile_options(tpuv6e PRIVATE -mavx2 -mfma)
+  target_compile_options(tpuv3 PRIVATE -mavx2 -mfma)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+  target_compile_options(tpuv6e PRIVATE -march=armv8.2-a+dotprod)
+  target_compile_options(tpuv3 PRIVATE -march=armv8.2-a+dotprod)
+endif()
 cp_add_model(pipelined tests/pipeline/pipelined.cc)
 
 cp_add_model(reports tests/contract/reports.cc)

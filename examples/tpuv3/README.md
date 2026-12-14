@@ -158,7 +158,7 @@ carries out:
 
     4   3   2   1   0
   ┌───────┬───┬───────┐
-  │ DEPTH │ 2 │FORMAT │   FORMAT [1:0]  0 single, 1 four int8, 2 four 8-bit floats, 3 two bfloat16
+  │ DEPTH │ 2 │FORMAT │   FORMAT [1:0]  1 four int8, 2 four 8-bit floats, 3 two bfloat16 (0, a single, faults)
   └───────┴───┴───────┘   [2]           vmatprep: weights or inputs
                                         vmatmul:  latch the staged weights
                                         vpop:     0 lower, 1 upper half of the columns   <- 1 refused on v3
@@ -186,6 +186,14 @@ these three:
 tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half
 tpu: vmatpush: [4:3] 2 names a second half of the depth, which an array of lanes x lanes has not
 tpu: vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not
+```
+
+A vmatprep, vmatpush or vmatmul of format 0 (singles) is refused too, as it
+reaches the head, on every machine (`tests/tpuv3/functional/run.sh`, the cases
+`singles-prep`, `singles-push` and `singles-matmul`):
+
+```
+tpu: vmatmul: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16
 ```
 
 On gem5 the instruction is accepted and issued; the run ends with the same
@@ -251,8 +259,8 @@ stays the v6e's: two slots, a word a cycle (below).
 
 ## A row a cycle, not a word a cycle
 
-A `vmatmul` operand is `vl` words of 32 bits. A word holds one single, or two
-16-bit rows ([tpuv6e: words and rows](../tpuv6e/README.md#words-and-rows)).
+A `vmatmul` operand is `vl` words of 32 bits. A word holds two bfloat16 rows
+or four 8-bit rows (a word of one single, format 0, is refused) ([tpuv6e: words and rows](../tpuv6e/README.md#words-and-rows)).
 
 `vmatmul` puts its rows in the array's input queue, the first row of each
 word tagged with the rows that enter the line with it (`mxu.hpp:302-312`):
@@ -373,9 +381,9 @@ runs `mxu` and `tpuv6e-bound-4`).
 ### Room in the input queue: `tests/tpuv3/mxu_rate.S`
 
 A `vmatmul` is carried out only when all its rows fit the input queue. This
-program pushes weights (field 8: singles, lower half), runs a `vmatmul` of 4
-singles that latches (field 4), then a `vmatmul` of 4 bfloat16 words, 8 rows
-(field 3), then pops 4 rows three times.
+program pushes weights (field 11: bfloat16, lower half), runs a `vmatmul` of 4
+bfloat16 words, 8 rows, that latches (field 7), then a second `vmatmul` of 4
+bfloat16 words, 8 rows (field 3), then pops 4 rows three times.
 
 With queues of 8 (`tests/tpuv3/mxu.yml`):
 
@@ -386,23 +394,24 @@ With queues of 8 (`tests/tpuv3/mxu.yml`):
 [cp] issue vmatmul: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
 [cp] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
 [cp] commit vmatmul: 2 cycles after its issue
-[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 4, output queue 0
-[cp] issue vpop: 1 cycles after the last issue, 3 in flight, input queue 3, output queue 0
-[cp] commit vmatmul: 6 cycles after its issue
+[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 8, output queue 0
+[cp] issue vpop: 1 cycles after the last issue, 3 in flight, input queue 7, output queue 0
+[cp] commit vmatmul: 10 cycles after its issue
 [cp] commit vpop: 13 cycles after its issue
-[cp] commit vpop: 17 cycles after its issue
+[cp] commit vpop: 16 cycles after its issue
 [cp] commit vpop: 20 cycles after its issue
 ```
 
-- The first `vmatmul` is carried out at 2, its 4 singles in the queue (the
-  `vpop` accepted at 2 shows them: `input queue 4`).
+- The first `vmatmul` is carried out at 2, its 8 rows in the queue (the
+  `vpop` accepted at 2 shows them: `input queue 8`).
 - The second `vmatmul`, at the head from 2, needs room for 8 rows in a queue
-  of 8. It waits until the 4 singles have entered the line, and is carried
-  out at 7 (6 cycles after its issue at 1).
-- The first `vpop` commits 13 cycles after its issue: the singles' 4 cycles to
-  enter and 7 stages, as in `mxu.S`. The second takes the first 4 bfloat16
-  rows, which entered from 8: 17. The third, the last 4: 20.
-- 12 rows go in; rows_in_flight is 84 = 12 x 7.
+  of 8. It waits until the first's 8 rows have entered the line, and is
+  carried out at 11 (10 cycles after its issue at 1).
+- The first `vpop` commits 13 cycles after its issue: the first 4 rows' 4
+  cycles to enter and 7 stages, as in `mxu.S`. The second takes the first
+  `vmatmul`'s next 4 rows: 16. The third takes the second's first 4, which
+  entered from 12: 20.
+- 16 rows go in; rows_in_flight is 112 = 16 x 7.
 
 With queues of 16 the second `vmatmul` does not wait for room. It waits one
 cycle for the MXU slot:
@@ -413,17 +422,17 @@ cycle for the MXU slot:
 [cp] issue vmatmul: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
 [cp] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
 [cp] commit vmatmul: 2 cycles after its issue
-[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 4, output queue 0
+[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 8, output queue 0
 [cp] commit vmatmul: 2 cycles after its issue
-[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 11, output queue 0
+[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 15, output queue 0
 [cp] commit vpop: 13 cycles after its issue
 [cp] commit vpop: 16 cycles after its issue
 [cp] commit vpop: 19 cycles after its issue
 ```
 
-The third `vpop`, accepted at 3, sees 3 singles and the 8 bfloat16 rows
-(`input queue 11`); the bfloat16 rows enter right behind the singles, so the
-second and third `vpop` commit 16 and 19.
+The third `vpop`, accepted at 3, sees 7 rows of the first `vmatmul` and the
+8 of the second (`input queue 15`); the second's rows enter right behind the
+first's, so the second and third `vpop` commit 16 and 19.
 
 <details><summary>Reproduce</summary>
 

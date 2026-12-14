@@ -56,8 +56,8 @@ report "TPUV3_MXU rows $(unit_stat mxu TPUV3_MXU rows), rows_in_flight $(unit_st
 
 on_gem5 mxu_rate mxu_rate "$HERE/mxu.yml"
 report "exit ${rc[mxu_rate]}, $(issues mxu_rate); commits $(commits mxu_rate)" \
-  "exit 0, vmatmul:0:0/0 vmatmul:1:0/0 vpop:0:0/0 vpop:1:4/0 vpop:1:3/0; commits vmatpush:1 vmatmul:2 vmatmul:6 vpop:13 vpop:17 vpop:20" \
-  "queues of 8: the second vmatmul, eight bfloat16 rows, is accepted a cycle after the first and waits at the head until the four singles have left the queue, committing 6 cycles after its issue; the three pops are accepted one a cycle and commit 13, 17 and 20 after theirs"
+  "exit 0, vmatmul:0:0/0 vmatmul:1:0/0 vpop:0:0/0 vpop:1:8/0 vpop:1:7/0; commits vmatpush:1 vmatmul:2 vmatmul:10 vpop:13 vpop:16 vpop:20" \
+  "queues of 8: the second vmatmul, eight bfloat16 rows, is accepted a cycle after the first and waits at the head until the first's eight rows have left the queue, committing 2 + 8 cycles after its issue; the three pops are accepted one a cycle and commit 13, 16 and 20 after theirs (the rows out 8 + 8 cycles after each entered the line: the first four of the first vmatmul 4 later, its next four 4 more, the second's first four 4 more after the one cycle its entry waited)"
 printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 16\n' > "$BUILD/tpuv3-mxu-16.yml"
 on_gem5 mxu_rate-16 mxu_rate "$BUILD/tpuv3-mxu-16.yml"
 report "exit ${rc[mxu_rate-16]}, $(issues mxu_rate-16 | cut -d' ' -f1-2); commits $(commits mxu_rate-16 | cut -d' ' -f1-3)" \
