@@ -164,28 +164,44 @@ instructions commit 1 cycle after their issue (`tests/tpu/run.sh:168-173`).
 `tpu::Dma` moves a tensor of up to four dimensions between memory and the lane scratchpads, one slice of the split axis
 per lane. It has no clock; Misc calls it from `cycle()` on the functional host (`dma.hpp:1-6`).
 
-- **Descriptor.** `dma_config_desc` stores `x[rs1]` (`dma.hpp:60-62`). `mvin` and `mvout` read the descriptor from
-  guest memory at that address: four `dim_size`, `dim_low`, `dim_high` (32-bit), four `mm_stride` and `spad_stride`
-  (64-bit), element size, lane stride, split axis, flags (bit 0 indirect, 1 masked, 2 accumulate, 3 accumulate in
-  float, 4-7 skip axes, honoured by `mvin` only), the indirect index parameters, a fill value, and a memory window
-  (`dma.hpp:139-171`). `rs1` is the memory address and `rs2` the scratchpad address of the transfer (`dma.hpp:142-143`).
+- **Descriptor.** `dma_config_desc` stores `x[rs1]` (`dma.hpp:60-62`). `mvin` and `mvout` read the 160 bytes of the
+  descriptor from guest memory at that address in one `read_mem`: four `dim_size`, `dim_low`, `dim_high` (32-bit), four
+  `mm_stride` and `spad_stride` (64-bit), element size, lane stride, split axis, flags (bit 0 indirect, 1 masked, 2
+  accumulate, 3 accumulate in float, 4-7 skip axes, honoured by `mvin` only), the indirect index parameters, a fill
+  value, and a memory window (`dma.hpp:148-175`). `rs1` is the memory address and `rs2` the scratchpad address of the
+  transfer (`dma.hpp:151-152`).
+- **Addresses.** An element's address is computed from its coordinates when it is moved (`dma_address`). `mvin` and
+  `mvout` are nested loops, `outer` to `lane` to `n` to `c` to `h` to `w`: each level adds its stride to the position
+  and the scratchpad index, a lane's first coordinates are located once, and an element's are those plus the loop
+  variables (located again only when a lane's block runs past an axis). There is no table of one address per element.
+  A position past the tensor and inside the buffer's
+  rounding has address 0 and is not moved; one past the buffer faults.
 - **`mvin`** writes the lane scratchpads. A lane beyond the used lanes, a masked-out element, or an address outside the
-  memory window writes the fill value; an element on a skipped axis is not written (`dma.hpp:291-346`).
+  memory window writes the fill value; an element on a skipped axis is not written (`dma.hpp:506-590`).
 - **`mvout`** writes memory. An element with no address, or outside the memory window, is not written; an accumulating
   `mvout` adds to what memory holds, in float for the float flag, NaN taken from the scratchpad side first
-  (`dma.hpp:348-440`).
+  (`dma.hpp:592-666`).
+- **Runs and tiles.** A transfer contiguous along its last axis in memory and in the scratchpad, with no indirection,
+  mask or memory window, moves each run with a few `read_mem` / `write_mem` calls (`contiguous`, `mvin_contiguous`, `mvout_contiguous`,
+  `dma.hpp:270-355`); an accumulating `mvout` does not. A transfer whose lanes are adjacent in memory (`transposable`,
+  `dma.hpp`) is one tile per outer loop: memory read or written as [w][lane] and each used lane's scratchpad row with one
+  call, the lanes past the tensor filled (`mvin_transpose`, `mvout_transpose`, `dma.hpp:402-463`). A run that leaves its row, the
+  tensor or the scratchpad, starts at address 0, or a tile that reaches past the tensor or the scratchpad or starts at address 0,
+  goes element by element, so a fault or an overflow names the same element as before. A run or tile that traps is
+  moved again from its first element.
 - **Scratchpad range.** A transfer whose lane-relative scratchpad address reaches `vpu_spad_base_vaddr +
-  vpu_spad_size_kb_per_lane * 1024` returns the overflow why and ends (`dma.hpp:324-327`, `379-382`).
+  vpu_spad_size_kb_per_lane * 1024` returns the overflow why and ends (`dma.hpp:563`, `644`).
 - **Descriptor faults.** A descriptor that splits axis 4 or more, has an element size or lane stride of 0, a dimension
-  of 0, a tensor too large to hold, an index of an unsupported size, or reaches past its tensor ends the run at
-  once with `tpu: <instruction>: ...` and exit code 1 (`dma.hpp:173-183`, `217`, `279`, `436`; `tpu::fail`,
-  `examples/tpu/values.hpp:20-28`). This exit does not wait for the instruction to commit.
+  of 0, an index of an unsupported size, or reaches past its tensor ends the run at once with `tpu: <instruction>:
+  ...` and exit code 1 (`dma.hpp:183-192`, `262`, `700`; `tpu::fail`, `examples/tpu/values.hpp:20-28`). This exit
+  does not wait for the instruction to commit.
 - **Retry after a memory trap.** `Dma` keeps how far a transfer got in a `Progress` shared by every copy of the model
-  (`std::shared_ptr`, `dma.hpp:106-111`, `448-449`). When the functional host runs a trapped instruction again, the
+  (`std::shared_ptr`, `dma.hpp:107-113`, `754`). When the functional host runs a trapped instruction again, the
   framework restores the model from its copy (`include/cp/instance.hpp:52-66`); the shared `Progress` is not restored,
-  so the retry resumes from the element it stopped at with the same addresses (`dma.hpp:115-131`). Each element moves
-  once and an accumulating `mvout` adds once. A finished or faulted transfer clears it (`dma.hpp:134-137`).
-- **Keys** (`dma.hpp:28-33`, `443`): `vpu_spad_size_kb_per_lane` (absent: no scratchpad, transfers fault, `scratchpad()`
+  so the retry resumes from the element it stopped at (the start of its run or tile, which is moved again) with the
+  same descriptor (`dma.hpp:116-132`). Each element moves once and an accumulating `mvout` adds once. A finished or
+  faulted transfer clears it (`dma.hpp:135-138`).
+- **Keys** (`dma.hpp:42`, `683`): `vpu_spad_size_kb_per_lane` (absent: no scratchpad, transfers fault, `scratchpad()`
   false) and `vpu_spad_base_vaddr` (hex, default `0xD0000000`).
 - **`dma_index_key`** is accepted and does nothing. A run that names it first, under a base path, moves the same data
   and writes no file (`tests/tpu/functional/run.sh:116-123`).

@@ -77,7 +77,7 @@ class Misc : public cp::Unit {
     while (insns().length() && issue_.utilize(1)) {
       const Insn in = insns().pop();
       instructions_.add(1);
-      if (transfer(in) && !dma_.scratchpad()) {
+      if (transfer(in) && !dma_.has_spad()) {
         fail(in, message("%s: the machine description has no %s",
                          is(in, MVOUT) ? MVOUT.name : MVIN.name, Dma::SPAD_LANE_KEY));
         continue;
