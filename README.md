@@ -884,12 +884,12 @@ descriptor as gem5 does: A ready at 4, B at 5):
 
 ### A pipeline, cycle by cycle
 
-The EUP of the tpu model's special-function unit is one `Pipeline` of
+The EUP of the tpu model's SFU is one `Pipeline` of
 `tpu_sfu_latency_cycles` (10) stages, with a `Queue` before it and one after
-([`examples/tpu/sfu.hpp:55-57,168-171`](examples/tpu/sfu.hpp)). At the head
+([`examples/tpu/sfu.hpp:229-231`](examples/tpu/sfu.hpp)). At the head
 of `insns()`, `sfu_push` pushes its register into `eup_input`; the unit
 issues queued registers into the EUP one a cycle and moves finished ones into
-`eup_output`; `sfu_pop` pops one back ([`sfu.hpp:62-81,93-122`](examples/tpu/sfu.hpp)).
+`eup_output`; `sfu_pop` pops one back ([`sfu.hpp:83-97,109-154`](examples/tpu/sfu.hpp)).
 A push, then the pop that takes it, on gem5 with `cp_trace: 1`:
 
 ```
@@ -1184,12 +1184,12 @@ adapters/spike/           what the Spike branch does; its code is in the Spike r
 adapters/gem5/            what the gem5 branch does; its code is in the gem5 repository
 examples/print_args/      the first example: a model, a program, a machine description,
                           and a script that runs both simulators
-examples/tpu/             libtpu.so: five cp units (special functions, one-cycle
+examples/tpu/             libtpu.so: five cp units (the EUP, one-cycle
                           and DMA instructions, systolic array, cross-lane unit,
                           multi-precision array); also the matrix unit the next two use
 examples/tpu/gem5/        the gem5 machine the tpu example is measured on: PyTorchSim's
                           CPU and memory configuration
-examples/tpuv6e/          libtpuv6e.so: the tpu example's special-function, one-cycle and
+examples/tpuv6e/          libtpuv6e.so: the tpu example's EUP, one-cycle and
                           cross-lane units, and a matrix unit in the v6e's shape
 examples/tpuv6e/gem5/     its machine: the tpu machine with the v6e's VALUs and
                           scratchpad slots

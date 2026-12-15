@@ -3,7 +3,7 @@
 A TPU v6e as one model: `libtpuv6e.so`, model name `tpuv6e`.
 
 It has four units. Three of them are the tpu example's units, shared as they
-are: the special-function unit, the one-cycle instructions and the cross-lane
+are: the EUP's unit, the one-cycle instructions and the cross-lane
 unit ([`examples/tpu/README.md`](../tpu/README.md) says how they work). The
 fourth is the matrix unit `tpu::Mxu` (`examples/tpu/mxu.hpp`) in the v6e's
 shape. It takes the place of the tpu model's systolic array and
@@ -22,7 +22,7 @@ is in the [root README](../../README.md).
 ```mermaid
 flowchart LR
   cpu["CPU<br/>gem5 Minor or Spike"] -->|"custom-1, custom-2"| m["libtpuv6e.so<br/>Tpuv6e (cp::Model)"]
-  m --> sfu["TPUV6E_SFU<br/>verf ... vexp<br/>sfu_push, sfu_pop"]
+  m --> sfu["TPUV6E_SFU<br/>sfu_push, sfu_pop"]
   m --> misc["TPUV6E_MISC<br/>vlane_idx, compute, pack, unpack<br/>mvin, mvout, the DMA's"]
   m --> xlu["TPUV6E_XLU<br/>xlu_push, xlu_set_pattern,<br/>xlu_push_reduce, xlu_pop"]
   m --> mxu["TPUV6E_MXU<br/>vmatprep, vmatpush,<br/>vmatmul, vpop"]
@@ -778,12 +778,14 @@ row's results as it is pushed; only Spike, which has the values, calls it.
 The v6e computes transcendentals in its EUP: a push sends registers in, and
 a pop takes the results back later. Work placed between them hides the
 latency. In this model both instructions belong to the special-function unit,
-whose one pipeline the EUP is (`examples/tpu/sfu.hpp:1-3`, `99-119`,
-`169-172`):
+whose one pipeline the EUP is (`examples/tpu/sfu.hpp`). It is the unit's only
+computation: it has no instruction that writes a vector register but the pop.
 
 - **`sfu_push`** (`sf.vc.vv 3`, `0x2E00005B`): puts the registers of `vs2`'s
   group into the EUP's input queue, as many as fit a cycle, each element as
-  `2^x`. It is done once they are in; they enter the EUP one a cycle.
+  `f(x)`, `f` named by the immediate at bits 11:7: 0 `2^x`, 1 `erf`, 2 `tanh`,
+  3 `sin`, 4 `cos`, 5 `log`, 6 `atan`, 7 `log2`, 8 `1 / x`. It is done once
+  they are in; they enter the EUP one a cycle.
 - **`sfu_pop`** (`sf.vc.v.x 3`, `0x0C00405B`): accepted at once; at the head
   it takes as many registers as `vd`'s group holds, in push order, each as it
   comes out.

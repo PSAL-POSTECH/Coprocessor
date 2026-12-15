@@ -108,6 +108,12 @@ The unit classes and their instructions are described once, in
 `Misc`'s, as in the tpu model. This model has no systolic or multi-precision
 array.
 
+Its `tpu::Sfu` is the EUP alone: `sfu_push` and `sfu_pop`, with the nine
+functions of the tpu example. It has no special-function instruction that
+writes a vector register (`verf`, `vtanh`, `vsin`, `vcos`, `vlog`, `vatan`,
+`vexp` are gone): they are illegal instructions here, and a transcendental is a
+push and a pop, as on the v6e.
+
 ## The matrix unit at 4 lanes: v3 and v6e side by side
 
 The tests run the matrix unit on 4 lanes, so the arrays stay small enough to

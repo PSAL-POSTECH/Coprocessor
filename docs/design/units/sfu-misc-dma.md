@@ -41,78 +41,83 @@ Every rule below cites the code that implements it (`path:line`) and, where a te
 
 ## 1. Sfu
 
-The special-function unit: seven functions (`verf`, `vtanh`, `vsin`, `vcos`, `vlog`, `vatan`, `vexp`) and the two
-instructions of the EUP queue, `sfu_push` and `sfu_pop` (`sfu.hpp:39-47`). One pipeline, the EUP, serves all of them
-and takes one register a cycle.
+The special-function unit is the v6e's EUP: two instructions, `sfu_push` and `sfu_pop` (`sfu.hpp:53-55`), and one
+pipeline that takes one register a cycle. Every transcendental is a push of `f(vs2)` and a pop of the result; no
+instruction of the unit writes `vd` but the pop. The unit is input queue, EUP pipeline, output queue, pop.
 
 ### Blocks
 
 | block | kind | sized by | role |
 |---|---|---|---|
 | `insns()` | `Queue<Insn>` | default: capacity 2, one push a cycle | one instruction accepted a cycle |
-| `instructions` | `Counter`, capacity 1 | -- | counted when an instruction leaves `insns()` (`sfu.hpp:94-98`) |
-| `eup_input` | `Queue<Register>` | `tpu_sfu_queue_registers` (16) | registers `sfu_push` has queued (`sfu.hpp:67`, `243`) |
-| `eup` | `Pipeline<Row>` | latency `tpu_sfu_latency_cycles` (10), interval 1 | the EUP; one register enters a cycle (`sfu.hpp:66`) |
-| `eup_output` | `Queue<Register>` | `tpu_sfu_queue_registers` | registers `sfu_pop` takes (`sfu.hpp:68`) |
-| `moved_` | plain member | -- | registers the head has moved so far; 0 when the head leaves (`sfu.hpp:97`) |
+| `instructions` | `Counter`, capacity 1 | -- | counted when an instruction leaves `insns()` (`sfu.hpp:94`) |
+| `eup_input` | `Queue<Register>` | `tpu_sfu_queue_registers` (16) | registers `sfu_push` has queued (`sfu.hpp:229`) |
+| `eup` | `Pipeline<Register>` | latency `tpu_sfu_latency_cycles` (10), interval 1 | the EUP; one register enters a cycle (`sfu.hpp:230`) |
+| `eup_output` | `Queue<Register>` | `tpu_sfu_queue_registers` | registers `sfu_pop` takes (`sfu.hpp:231`) |
+| `moved_` | plain member | -- | registers the head has moved so far; 0 when the head leaves |
 
-A `Row` in `eup` is either one register of a special function (`j` of its group) or one queued push register
-(`sfu.hpp:29-34`). Both kinds share the one pipeline, which is why they compete for its single slot a cycle.
+`compute()` forms f(vs2) of a register at issue, into a `Register` (`count` elements a lane at element
+`[lane * stride + k]`, in one flat byte buffer of 32-bit elements), and the buffer is moved, never copied, through the
+queue and the pipeline. `store()` writes a buffer to `vd`.
 
 ```
- issue ──► insns() ── head ──┬─ special function ──────────────► eup ──► last register out: vd written, complete
-                             ├─ sfu_push ──► eup_input ──1/cycle─► eup ──► eup_output ──► sfu_pop takes, writes vd
-                             └─ sfu_pop  ◄───────────────────────────────── eup_output
+ issue ──► insns() ── head ──┬─ sfu_push ──► eup_input ──1/cycle─► eup ──► eup_output ──┐
+                             └─ sfu_pop  ◄───────────────────────────────────────────────┘ takes, writes vd
 ```
 
-### Order inside `cycle()` (`sfu.hpp:75-99`)
+### Order inside `cycle()` (`sfu.hpp:83-97`)
 
-1. The EUP's finished head leaves. A special function's register is dropped, and the function completes when its last
-   register leaves. A pushed register moves into `eup_output` if it has room; if not it stays, and the pipeline holds.
-2. One register from `eup_input` enters the EUP, if the EUP takes it.
-3. The head of `insns()` works (`head()`); when it returns true the instruction leaves, is counted, and `moved_` is
+1. The EUP's finished head moves into `eup_output` if it has room; if not it stays, and the pipeline holds.
+2. The front of `eup_input` enters the EUP, if the EUP takes it.
+3. The head of `insns()` works (`issue_head()`); when it returns true the instruction leaves, is counted, and `moved_` is
    cleared.
 
-Because the EUP pops before it pushes, a full pipeline still takes one row in and one out in the same cycle. A queued
-push register enters before the head's next special-function register, because step 2 runs before step 3.
+Because the EUP pops before it pushes, a full pipeline still takes one row in and one out in the same cycle.
 
-### Per instruction (`sfu.hpp:114-165`)
+### Per instruction (`sfu.hpp:109-154`)
 
-- **Special function.** Always accepted. Each cycle the head pushes its next register into the EUP and leaves after
-  the last one (`sfu.hpp:161-164`). A group of G registers (`group_size`, `src/cp.cc:37`) enters one a cycle; when
-  the last register leaves, the unit writes `vd = f(vs2)` through `functional()` and completes (`sfu.hpp:78-86`).
-  Issued at t, a one-register function enters at t + 1 and completes at t + 1 + L: its result is ready L + 1 cycles
-  after its issue (10 gives 11; 4 gives 5: `tests/tpu/run.sh:47-52`, `54-66`).
 - **`sfu_push`** (32-bit elements). The head pushes its group's registers into `eup_input` one row each, as many as
-  fit in this cycle, and completes when the last is in (`sfu.hpp:127-142`). Each row holds `f(vs2)` for the function
-  named by the field at bits 11:7 of the instruction: `PUSHED[0]` is 2^x, the rest are the six single-precision
-  functions (`sfu.hpp:167-180`, `237`). With room for the group it completes in the cycle after its issue
-  (`tests/tpuv6e/run.sh:149-152`: "commit sfu_push: 1 cycles after its issue"). The EUP then takes one register a
-  cycle.
+  fit in this cycle, and completes when the last is in. Each row holds `f(vs2)` for the function named by the field at
+  bits 11:7 of the instruction, `PUSHED[field]` (`sfu.hpp:221-223`):
+
+  | field | f | field | f | field | f |
+  |---|---|---|---|---|---|
+  | 0 | 2^x (`exp2f`; `exp` is a push of x * log2(e)) | 3 | `sinf` | 6 | `atanf` |
+  | 1 | `erff` | 4 | `cosf` | 7 | `log2f` |
+  | 2 | `tanhf` | 5 | `logf` | 8 | 1 / x, a plain float division |
+
+  With room for the group it completes in the cycle after its issue (`tests/tpuv6e/run.sh:149-152`: "commit
+  sfu_push: 1 cycles after its issue"). The EUP then takes one register a cycle. A one-register push issued at t is
+  in `eup_input` at t + 1, enters the EUP at t + 2 and leaves L cycles later.
+  On x86-64 the functions with a libmvec symbol (`_ZGVdN8v_*`, linked through libm) compute eight lanes a call, the
+  tail of a row with libm; arm64 stays scalar libm, since glibc has no AArch64 libmvec before 2.38. `1 / x` needs no
+  libm.
 - **`sfu_pop`** (32-bit elements). Always accepted. As the head it takes every visible row of `eup_output` it still
-  needs, each cycle, writes register j of `vd`'s group up to `vl`, and completes with its last (`sfu.hpp:144-159`).
+  needs, each cycle, writes register j of `vd`'s group up to `vl`, and completes with its last.
   With 8 registers pushed, L = 10, and the pop issued the cycle after the push, the pop commits 19 cycles after its
   issue, and 13 with L = 4 (`tests/tpuv6e/run.sh:149-156`); the pop's trace line shows `input queue 8, output queue 0`.
+  A one-register pop issued the cycle after its push commits 12 cycles after its issue (L + 2), 6 with L = 4
+  (`tests/tpu/run.sh`, the chain of `sfu.S`).
 - **Refusals.** All are `fail()` calls made as the instruction reaches the head, exit code 1:
-  - an element width the unit does not compute: `tpu: <name>: an element of <sew> bits is not supported`. A special
-    function computes 16 or 32 bits, 64 bits only for `vlog` and `vatan`, and any width when `vl` is 0; `sfu_push`
-    and `sfu_pop` compute 32 bits only (`sfu.hpp:116-120`, `214-220`; pinned for `vexp` at
-    `tests/tpu/functional/run.sh:156`);
-  - `sfu_push` with a function field of 7 or more: `tpu: sfu_push: function <n> is none of the 7 it computes`
-    (`sfu.hpp:121-125`; `tests/tpu/functional/run.sh:157`);
+  - an element width the unit does not compute: `tpu: <name>: an element of <sew> bits is not supported`. `sfu_push`
+    and `sfu_pop` compute 32 bits only, whatever `vl` (pinned for `sfu_push` at 16 and 64 bits in
+    `tests/tpu/functional/run.sh`);
+  - `sfu_push` with a function field of 9 or more: `tpu: sfu_push: function <n> is none of the 9 it computes`
+    (`tests/tpu/functional/run.sh`);
   - `sfu_pop` while the input queue, the EUP and the output queue are all empty and registers are still owed:
-    `tpu: sfu_pop: lane 0 has no pushed result left` (`sfu.hpp:154-157`). The text always names lane 0.
-- **Stall.** The EUP holds only while its finished head is a pushed register and `eup_output` is full. A special
-  function's finished register always leaves (`sfu.hpp:78-89`). No test pins this back-pressure.
-- **Counter.** `SFU.instructions` has capacity 1 and counts an instruction when it leaves `insns()`: a special
-  function or `sfu_push` as its last register is accepted by the EUP or queue, a pop as it takes its last register.
-  1000 `vexp`, one issued each cycle, are all accepted and the counter reads 999: the last is never ticked
-  (`tests/tpu/ports.cc:192-203`).
-- **Trace.** For `sfu_push` and `sfu_pop` the issue line adds `, input queue N, output queue M` from
-  `eup_input.size()` and `eup_output.size()` (`sfu.hpp:103-108`). At gem5's issue in t those are the sizes after
-  `tick(t)`.
+    `tpu: sfu_pop: lane 0 has no pushed result left`. The text always names lane 0.
+- **Removed.** `verf`, `vtanh`, `vsin`, `vcos`, `vlog`, `vatan` and `vexp` (sf.vc.v.iv on custom-2, writing `vd` at
+  issue) are no encoding of the unit: no model owns them, and they are illegal instructions (`tests/tpu/run.sh`,
+  `removed.S`, on Spike, QEMU and gem5).
+- **Stall.** The EUP holds while its finished head cannot move because `eup_output` is full. No test pins this
+  back-pressure.
+- **Counter.** `SFU.instructions` has capacity 1 and counts an instruction when it leaves `insns()`: a push as its last
+  register is queued, a pop as it takes its last register. 16 pushes, one issued each cycle, are all accepted and the
+  counter reads 15 in the last cycle (the last is never ticked), then 16 (`tests/tpu/ports.cc`).
+- **Trace.** The issue line of both instructions adds `, input queue N, output queue M` from `eup_input.size()` and
+  `eup_output.size()` (`sfu.hpp:100-103`). At gem5's issue in t those are the sizes after `tick(t)`.
 
-### Keys (`sfu.hpp:57-69`, `241-243`)
+### Keys (`sfu.hpp:65-77`, `224-226`)
 
 - `tpu_sfu_latency_cycles` (default 10): the EUP depth, at least 1. `0` stops with
   `tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1` (`tests/tpu/run.sh:176-179`).
@@ -211,8 +216,8 @@ per lane. It has no clock; Misc calls it from `cycle()` on the functional host (
 `Queue::configure(capacity, per_cycle)` bounds the pushes a cycle (`include/cp/queue.hpp:25-27`). A slot a pop frees
 is free only from the next cycle, so a queue of depth d sustains d / 2 a cycle, and 2W deep with W a cycle sustains W.
 
-- Sfu keeps the default, capacity 2 and one a cycle. Five `vexp` issue on five consecutive cycles
-  (`tests/tpu/run.sh:47-52`).
+- Sfu keeps the default, capacity 2 and one a cycle. Five `sfu_push` issue on five consecutive cycles
+  (`tests/tpu/run.sh`, `sfu.S`).
 - Misc configures `insns().configure(2 * width, width)` (`misc.hpp:65`). With W = 2 it accepts exactly 2 a cycle, with
   W = 3 exactly 3 (`tests/tpu/run.sh:205-224`, `tests/tpu/ports.cc:227-250`).
 
@@ -235,12 +240,13 @@ pipelines are behaviour and no statistic.
 
 | what | number | test |
 |---|---|---|
-| `vexp` issued one a cycle, five of them | each commits 11 cycles after its issue (L = 10) | `tests/tpu/run.sh:47-52` |
-| a chain of the seven functions, each reading the last | next reader 11 after (5 with L = 4) | `tests/tpu/run.sh:54-66` |
+| `sfu_push` issued one a cycle, five of them | each commits 1 after its issue | `tests/tpu/run.sh:47-64` |
+| their five pops, issued next | the first two commit 8 after their issue (2 with L = 4), the next three 1 after | `tests/tpu/run.sh:47-64` |
+| a chain of push and pop, each reading the last pop | pop commits 12 after its issue, the next push issued then (6 with L = 4) | `tests/tpu/run.sh:47-64` |
 | `sfu_push` of 8 registers | commits 1 after its issue | `tests/tpuv6e/run.sh:149-156` |
 | its `sfu_pop`, issued the next cycle | commits 19 after its issue (13 with L = 4) | `tests/tpuv6e/run.sh:149-156` |
 | 8 Misc instructions | each commits 1 after its issue | `tests/tpu/run.sh:168-173` |
 | Misc per cycle | at most 2 (default), 3 with width 3 | `tests/tpu/run.sh:205-224` |
-| 1000 `vexp` | `SFU.instructions` 999 | `tests/tpu/ports.cc:192-203` |
+| 16 `sfu_push`, one a cycle | `SFU.instructions` 15, then 16 | `tests/tpu/ports.cc:192-205` |
 | 10 Misc instructions | 2 a cycle for 5 cycles, `MISC.instructions` 10 | `tests/tpu/ports.cc:227-250` |
 | refusals and the overflow exit | texts and exit codes above | `tests/tpu/functional/run.sh:156-168` |

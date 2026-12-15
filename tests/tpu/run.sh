@@ -28,7 +28,7 @@ times() { grep -Fxc "[cp] $2" "$BUILD/tpu-$1.gem5.log"; }
 
 lines() { grep -c "^\[cp\] $2 " "$BUILD/tpu-$1.gem5.log"; }
 
-for program in sfu one_cycle systolic_stream systolic_full msa xlu xlu_fold xlu_pattern loads addresses; do
+for program in sfu removed one_cycle systolic_stream systolic_full msa xlu xlu_fold xlu_pattern loads addresses; do
   rv_program "$HERE/$program.S" "$BUILD/tpu-$program" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 printf 'cp_trace: 1\ntpu_sfu_latency_cycles: 4\n' > "$BUILD/tpu-latency-4.yml"
@@ -44,27 +44,24 @@ echo "-- special-function unit"
 on_gem5 sfu sfu "$HERE/trace.yml"
 on_gem5 latency-4 sfu "$BUILD/tpu-latency-4.yml"
 
-burst=$(said sfu "issue vexp: the first" \
-  "issue vexp: 1 cycles after the last issue, 1 in flight" \
-  "issue vexp: 1 cycles after the last issue, 2 in flight" \
-  "issue vexp: 1 cycles after the last issue, 3 in flight" \
-  "issue vexp: 1 cycles after the last issue, 4 in flight")
-report "exit ${rc[sfu]}, issues $burst, commits $(times sfu "commit vexp: 11 cycles after its issue")" \
-  "exit 0, issues 5, commits 5" \
-  "gem5 issues five back-to-back vexp one per cycle and commits each 11 cycles after its issue: it enters the EUP the cycle after, and leaves 10 later"
-
-chain() {
-  local name readers=() commits=()
-  for name in vtanh verf vsin vcos vlog vatan; do
-    readers+=("issue $name: $2 cycles after the last issue, 0 in flight")
-    commits+=("commit $name: $2 cycles after its issue")
-  done
-  echo "readers $(said "$1" "${readers[@]}"), commits $(said "$1" "${commits[@]}") and $(lines "$1" commit)"
+# eup_timing <run> <wait> <step>: the push and pop of sfu.S in a run's log. The pushes are issued one a cycle and commit
+# the cycle after; the first two pops wait <wait> cycles for the first rows out of the EUP, the next three find theirs; each
+# link of the chain is a pop that commits <step> cycles after its issue, its reader a push issued then.
+eup_timing() {
+  local log=$1 wait=$2 step=$3
+  echo "pushes $(said "$log" "issue sfu_push: the first, input queue 0, output queue 0") and" \
+    "$(times "$log" "issue sfu_push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 0")," \
+    "commits: $(times "$log" "commit sfu_push: 1 cycles after its issue") pushes after 1, pops after $wait" \
+    "$(times "$log" "commit sfu_pop: $wait cycles after its issue"), after 1 $(times "$log" "commit sfu_pop: 1 cycles after its issue")," \
+    "after $step $(times "$log" "commit sfu_pop: $step cycles after its issue"); readers" \
+    "$(times "$log" "issue sfu_push: $step cycles after the last issue, 0 in flight, input queue 0, output queue 0") after $step"
 }
-report "$(chain sfu 11)" "readers 6, commits 6 and 11" \
-  "gem5 issues the reader of a special function's result 11 cycles after it, down a chain of the seven"
-report "exit ${rc[latency-4]}, $(chain latency-4 5)" "exit 0, readers 6, commits 6 and 11" \
-  "gem5 follows tpu_sfu_latency_cycles: 4 from the machine description: each step of the chain is 4 + 1"
+EUP_TIMING="pushes 1 and 4, commits: 8 pushes after 1, pops after 8 2, after 1 3, after 12 3; readers 2 after 12"
+EUP_TIMING_4="pushes 1 and 4, commits: 8 pushes after 1, pops after 2 2, after 1 3, after 6 3; readers 2 after 6"
+report "exit ${rc[sfu]}, $(eup_timing sfu 8 12)" "exit 0, $EUP_TIMING" \
+  "gem5 issues five sfu_push one per cycle, each committing the cycle after (its row is queued); the pop of the first waits 8 cycles for its row, which enters the EUP the cycle after the queue and leaves 10 later; down a chain of three, a pop commits 1 + 10 + 1 cycles after its issue and its reader, the next push, is issued then"
+report "exit ${rc[latency-4]}, $(eup_timing latency-4 2 6)" "exit 0, $EUP_TIMING_4" \
+  "gem5 follows tpu_sfu_latency_cycles: 4 from the machine description: each pop of the chain commits 1 + 4 + 1 cycles after its issue"
 
 echo "-- systolic array, 4 lanes: 7 slots, queues of 8"
 on_gem5 systolic_stream systolic_stream "$HERE/systolic.yml"
@@ -166,11 +163,11 @@ for name in vlane_idx compute dma_config_desc dma_index_key mvin mvin2 mvin3 mvo
   one_cycle+=("commit $name: 1 cycles after its issue")
 done
 drained=$(times one_cycle \
-  "issue systolic weight push: 11 cycles after the last issue, 0 in flight, input queue 0, output queue 0")
+  "issue systolic weight push: 12 cycles after the last issue, 0 in flight, input queue 0, output queue 0")
 commits="$(said one_cycle "${one_cycle[@]}") of $(lines one_cycle commit)"
 report "exit ${rc[one_cycle]}, behind an empty model $drained, commits $commits" \
-  "exit 0, behind an empty model 1, commits 8 of 10" \
-  "gem5 takes each custom-2 and DMA instruction of tpu::Misc and commits it one cycle after its issue (the weight push reading the vexp's result is issued 11 after it)"
+  "exit 0, behind an empty model 1, commits 8 of 11" \
+  "gem5 takes each custom-2 and DMA instruction of tpu::Misc and commits it one cycle after its issue (the weight push reading the pop's result is issued 12 after it)"
 
 echo "-- the model"
 on_gem5 latency-0 sfu "$BUILD/tpu-latency-0.yml"
@@ -183,6 +180,14 @@ for sim in spike qemu; do
   report "exit $?" "exit 0" "$sim runs sfu.S to the program's exit"
 done
 
+echo "-- a special function that is gone"
+spike_run "$BUILD/libtpu.so" "$HERE/functional/machine.yml" "$BUILD/tpu-removed" > "$BUILD/tpu-removed.spike.log" 2>&1
+spike_illegal "$BUILD/tpu-removed.spike.log" 2c10345b; report "illegal $?" "illegal 0" "spike: vexp is an illegal instruction, no model owns it"
+qemu_run "$BUILD/libtpu.so" "$HERE/functional/machine.yml" "$BUILD/tpu-removed" --trace="$BUILD/tpu-removed.qemu.log.in_asm" > "$BUILD/tpu-removed.qemu.log" 2>&1
+qemu_illegal "$BUILD/tpu-removed.qemu.log" 2c10345b; report "illegal $?" "illegal 0" "qemu: vexp is an illegal instruction, no model owns it"
+gem5_run "$BUILD/m5out-tpu-removed" "$BUILD/libtpu.so" "$HERE/trace.yml" "$BUILD/tpu-removed" > "$BUILD/tpu-removed.gem5.log" 2>&1
+gem5_illegal "$BUILD/tpu-removed.gem5.log" 2c10345b; report "illegal $?" "illegal 0" "gem5: vexp is an illegal instruction, no model owns it"
+
 for sim in spike qemu; do
   echo "-- what it computes, on $sim"
   SIM=$sim QEMU=$QEMU "$HERE/functional/run.sh" "$BUILD" "$SPIKE" "$PK" || failed=1
@@ -192,8 +197,8 @@ echo "-- the machine PyTorchSim measures on (examples/tpu/gem5)"
 timeout 300 "$GEM5" -d "$BUILD/m5out-tpu-machine" "$REPO/examples/tpu/gem5/script_systolic.py" -c "$BUILD/tpu-sfu" \
   --model "$BUILD/libtpu.so" --machine-config "$HERE/trace.yml" > "$BUILD/tpu-machine.gem5.log" 2>&1
 rc[machine]=$?
-report "exit ${rc[machine]}, $(chain machine 11)" "exit 0, readers 6, commits 6 and 11" \
-  "script_systolic.py runs sfu.S to the program's exit, the reader of a special function's result issued 11 cycles after it"
+report "exit ${rc[machine]}, $(eup_timing machine 8 12)" "exit 0, $EUP_TIMING" \
+  "script_systolic.py runs sfu.S to the program's exit, the reader of a pop's result issued 12 cycles after the pop"
 
 # misc_per_cycle <run>: the most tpu::Misc instructions issued in one cycle, and how many it issued, from the trace
 misc_per_cycle() {

@@ -1,4 +1,5 @@
-# Five vexp back to back, then the other six special functions, each reading the one before it.
+# Five sfu_push of 2^x back to back and their five sfu_pop, then 1/x, log2 and erf, each a push of what the pop before
+# it returned and its pop: the 16 instructions are one 64-byte line of the program.
     .option norvc
     .text
     .globl main
@@ -9,16 +10,21 @@ main:
     nop
     .endr
     .balign 64
-    sf.vc.v.iv 0x3, v8, v1, 0
-    sf.vc.v.iv 0x3, v9, v2, 0
-    sf.vc.v.iv 0x3, v10, v3, 0
-    sf.vc.v.iv 0x3, v11, v4, 0
-    sf.vc.v.iv 0x3, v12, v5, 0
-    sf.vc.v.iv 0x1, v13, v12, 0
-    sf.vc.v.iv 0x0, v14, v13, 0
-    sf.vc.v.iv 0x2, v15, v14, 0
-    sf.vc.v.iv 0x2, v16, v15, 1
-    sf.vc.v.iv 0x2, v17, v16, 2
-    sf.vc.v.iv 0x2, v18, v17, 3
+    sf.vc.vv  0x3, 0x0, v1, v1
+    sf.vc.vv  0x3, 0x0, v2, v2
+    sf.vc.vv  0x3, 0x0, v3, v3
+    sf.vc.vv  0x3, 0x0, v4, v4
+    sf.vc.vv  0x3, 0x0, v5, v5
+    sf.vc.v.x 0x3, 0x0, v8, zero
+    sf.vc.v.x 0x3, 0x0, v9, zero
+    sf.vc.v.x 0x3, 0x0, v10, zero
+    sf.vc.v.x 0x3, 0x0, v11, zero
+    sf.vc.v.x 0x3, 0x0, v12, zero
+    sf.vc.vv  0x3, 0x8, v12, v12
+    sf.vc.v.x 0x3, 0x0, v13, zero
+    sf.vc.vv  0x3, 0x7, v13, v13
+    sf.vc.v.x 0x3, 0x0, v14, zero
+    sf.vc.vv  0x3, 0x1, v14, v14
+    sf.vc.v.x 0x3, 0x0, v15, zero
     li      a0, 0
     ret

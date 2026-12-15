@@ -58,39 +58,59 @@ same() {
   echo "  the old Spike prints the same (exit $rc)"
 }
 
-# close <name> <what>: the program's output against what the old Spike printed (<name>.from-old-spike.xz), element
-# by element and not bit for bit: the special functions are the host's libm, which differs a little from one host to
-# another. A NaN is to be a NaN, of any sign or payload (x86-64 and AArch64 make different default NaNs); every other
-# result within 4 ulps of the old one, each libm being a couple of ulps from the true value.
+# close <name> <what>: the program's output against what the old Spike printed (<name>.from-old-spike.xz) for the six
+# functions it had, and against 2^x, log2 and 1/x worked out from the inputs the program prints last, element by
+# element and not bit for bit: the functions are the host's libm, which differs a little from one host to another. A
+# NaN is to be a NaN, of any sign or payload (x86-64 and AArch64 make different default NaNs); every other result
+# within 4 ulps, each libm being a couple of ulps from the true value.
 close() {
   local name=$1 what=$2 rc why within
   on_model "$name" -- "$name"; rc=$?
   why=$(python3 - "$OUT/$name.out" "$HERE/$name.from-old-spike.xz" <<'EOF'
-import lzma, struct, sys
+import lzma, math, struct, sys
 got, was = open(sys.argv[1], "rb").read(), lzma.open(sys.argv[2]).read()
-if len(got) != len(was):
-    sys.exit(f"{len(got)} bytes, the old Spike printed {len(was)}")
-# special.c's runs: seven of halves, seven of singles, two of doubles, each the four lanes in turn
-runs = [(2, 65536 // 4)] * 7 + [(4, 4096)] * 7 + [(8, 1024)] * 2
+# special.c's runs: nine of singles, each the four lanes in turn, then the inputs; the old Spike printed the first six
+# of its seven (its seventh, exp, is not a function the EUP computes)
+n = 4 * 4096
+if len(got) != 10 * n * 4:
+    sys.exit(f"{len(got)} bytes, not {10 * n * 4}")
 ULPS = 4
-at, worst, beyond = 0, 0, 0
-for size, count in runs:
-    bits = size * 8
-    exponent = {2: 0x7C00, 4: 0x7F800000, 8: 0x7FF0000000000000}[size]
-    magnitude = (1 << (bits - 1)) - 1
-    n = 4 * count
-    fmt = "<" + {2: "H", 4: "I", 8: "Q"}[size] * n
-    for a, b in zip(struct.unpack_from(fmt, got, at), struct.unpack_from(fmt, was, at)):
-        nan_a = a & exponent == exponent and a & magnitude != exponent
-        nan_b = b & exponent == exponent and b & magnitude != exponent
-        if nan_a or nan_b:
-            beyond += nan_a != nan_b
-            continue
-        order = lambda x: -(x & magnitude) if x >> (bits - 1) else x & magnitude
-        apart = abs(order(a) - order(b))
+worst, beyond = 0, 0
+def ulps(a, b):
+    nan_a = a & 0x7F800000 == 0x7F800000 and a & 0x7FFFFFFF != 0x7F800000
+    nan_b = b & 0x7F800000 == 0x7F800000 and b & 0x7FFFFFFF != 0x7F800000
+    if nan_a or nan_b:
+        return 0 if nan_a == nan_b else ULPS + 1
+    order = lambda x: -(x & 0x7FFFFFFF) if x >> 31 else x & 0x7FFFFFFF
+    return abs(order(a) - order(b))
+def single(x):
+    try:
+        return struct.unpack("<I", struct.pack("<f", x))[0]
+    except OverflowError:
+        return struct.unpack("<I", struct.pack("<f", math.copysign(math.inf, x)))[0]
+fmt = "<" + "I" * n
+run = lambda data, r: struct.unpack_from(fmt, data, 4 * n * r)
+for r in range(6):
+    for a, b in zip(run(got, r), run(was, r)):
+        apart = ulps(a, b)
         worst = max(worst, apart)
         beyond += apart > ULPS
-    at += size * n
+def exp2(x):
+    return math.inf if x == math.inf else 0.0 if x == -math.inf else 2.0 ** x
+def log2(x):
+    return math.nan if x < 0 else -math.inf if x == 0 else math.log2(x)
+def rcp(x):
+    return math.copysign(math.inf, x) if x == 0 else math.copysign(0.0, x) if math.isinf(x) else 1.0 / x
+for r, f in ((6, exp2), (7, log2), (8, rcp)):
+    for a, bits in zip(run(got, r), run(got, 9)):
+        x = struct.unpack("<f", struct.pack("<I", bits))[0]
+        try:
+            want = single(math.nan if math.isnan(x) else f(x))
+        except OverflowError:
+            want = single(math.inf)
+        apart = ulps(a, want)
+        worst = max(worst, apart)
+        beyond += apart > ULPS
 print(f"at most {worst} ulps apart, {beyond} beyond {ULPS}")
 sys.exit(1 if beyond else 0)
 EOF
@@ -103,10 +123,10 @@ EOF
 echo "-- the EUP, which the old Spike did not have"
 on_model eup -- eup; rc=$?
 if [ "$rc" = 0 ] && grep -q "^eup ok" "$OUT/eup.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
-echo "  sfu_push and sfu_pop: two groups of 2^x popped in push order, every element exact, and each other function's push equal to its sf.vc.v.iv ($(head -1 "$OUT/eup.out"), exit $rc)"
+echo "  sfu_push and sfu_pop: two groups of 2^x popped in push order, every element exact; log2 and 1/x exact on powers of two, pushed behind one another and popped in order ($(head -1 "$OUT/eup.out"), exit $rc)"
 
 echo "-- as the old Spike did it"
-close special "the seven special functions: every half, 4096 singles a lane, 1024 doubles a lane for vlog and vatan"
+close special "the nine functions of sfu_push (six against the old Spike, 2^x, log2 and 1/x against libm): 4096 singles a lane"
 same systolic from-old-spike.sha256 "the systolic array: weights that slide, pops in pieces, every element width, both floats of 8 bits, every value of frm" -- systolic
 same lanes from-old-spike.sha256 "vlane_idx at every element width" -- cross_lane lanes
 same cross this-model.sha256 "the cross-lane unit: each of its 24 operations, with the patterns it reads, and a move's tile behind the last one's rest" -- cross_lane 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
@@ -153,8 +173,9 @@ refused() {
   echo "  refused: $3 (exit $rc)"
 }
 echo "-- what the model does not carry out"
-refused doubles 1 "tpu: vexp: an element of 64 bits is not supported"
-refused eup-function 1 "tpu: sfu_push: function 7 is none of the 7 it computes"
+refused halves 1 "tpu: sfu_push: an element of 16 bits is not supported"
+refused doubles 1 "tpu: sfu_push: an element of 64 bits is not supported"
+refused eup-function 1 "tpu: sfu_push: function 9 is none of the 9 it computes"
 refused pop 1 "tpu: systolic pop: 1 elements asked, 0 computed"
 refused input 1 "tpu: systolic input push: no weight was pushed before it"
 refused format 1 "tpu: systolic: format 3 names no element of 8 bits"

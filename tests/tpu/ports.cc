@@ -18,7 +18,7 @@
 
 namespace {
 
-constexpr uint32_t INPUT_PUSH = 0x2200305B, WEIGHT_PUSH = 0x2600305B, POP = 0x0800305B, VEXP = 0x2C00305B;
+constexpr uint32_t INPUT_PUSH = 0x2200305B, WEIGHT_PUSH = 0x2600305B, POP = 0x0800305B, SFU_PUSH = 0x2E00005B, SFU_POP = 0x0C00405B;
 constexpr uint32_t XLU_PUSH = 0x2E00305B, XLU_POP = 0x0400305B, MSA_PUSH = 0x2A00305B, MSA_WEIGHT = 0x2A08305B, MSA_POP = 0x0C00305B;
 constexpr uint32_t MVIN = 0x0400302B, VLANE_IDX = 0x0000305B;
 
@@ -188,19 +188,21 @@ void continuous() {
             " rows short of capacity: the first row enters in cycle 3)");
 }
 
-// A vexp every cycle, each accepted, fills the special-function unit's entry from the cycle after the first: 999 of
-// 1000, the last issued in the last cycle; xlu holds each element 3 cycles.
+// A push every cycle for 16 cycles, each accepted (the EUP takes one a cycle, the queues hold them): 15 counted, the
+// last issued in the last cycle; after 40 more, all 16. xlu holds each element 3 cycles.
 void sfu_and_xlu() {
   Run run;
   bool all = true;
-  for (int c = 1; c <= 1000; c++) {
+  for (int c = 1; c <= 16; c++) {
     run.next();
-    all = run.issue(VEXP, 4) && all;
+    all = run.issue(SFU_PUSH, 4) && all;
   }
   const uint64_t counted = run.stat("SFU", "instructions");
-  check(all && counted == 999,
-        "a vexp each of 1000 cycles, all accepted: SFU.instructions " + n(counted) +
-            ", each in the cycle after its issue; the 1000th is issued in the last cycle: expected 999");
+  for (int c = 0; c < 40; c++) run.next();
+  const uint64_t later = run.stat("SFU", "instructions");
+  check(all && counted == 15 && later == 16,
+        "a push each of 16 cycles, all accepted: SFU.instructions " + n(counted) + ", then " + n(later) +
+            " 40 cycles on; the 16th is issued in the last cycle: expected 15, then 16");
 
   Run xlu;
   xlu.next();
@@ -248,8 +250,8 @@ void misc() {
             n(committed) + "; expected 5, 10, 2 (5), 10");
 }
 
-// A push squashed behind a vexp still in flight (so not yet committed, though its rows are in) leaves every count as
-// a run that never issued it.
+// A push squashed behind a pop still in flight (waiting for its row, so not yet committed) leaves every count as a run
+// that never issued it.
 void squashed() {
   Run with, without;
   for (Run *run : {&with, &without}) {
@@ -257,7 +259,9 @@ void squashed() {
     run->next();
     run->issue(INPUT_PUSH, 3);
     run->next();
-    run->issue(VEXP, 1);
+    run->issue(SFU_PUSH, 1);
+    run->next();
+    run->issue(SFU_POP, 1);
   }
   with.issue(INPUT_PUSH, 4);
   for (int c = 0; c < 3; c++) {
@@ -269,7 +273,7 @@ void squashed() {
     with.next();
     without.next();
   }
-  check(with.all() == without.all(), "a push squashed 3 cycles after its issue, behind a vexp, leaves every statistic as if never issued");
+  check(with.all() == without.all(), "a push squashed 3 cycles after its issue, behind a pop, leaves every statistic as if never issued");
 }
 
 // Cycles from now until the instruction is issued, 100 if it never is.

@@ -1,6 +1,6 @@
 // The numbers every tpu unit's values use, as the Spike these units came from did them
 // (riscv-isa-sim branch spike-fp8, 7259e73, riscv/insns/torchsim_*.h): element conversions and
-// rounding, and an element of a register group or of memory. Each component's handlers compute with
+// rounding, and an element of memory. Each component's handlers compute with
 // them; a component keeps its values in its own blocks.
 #ifndef TPU_VALUES_HPP
 #define TPU_VALUES_HPP
@@ -213,26 +213,6 @@ inline float multiply_add(float acc, float a, float b) {
 inline uint16_t half_add(uint16_t a, uint16_t b) {
   return double_to_half(static_cast<double>(half_to_float(a)) +
                         static_cast<double>(half_to_float(b)));
-}
-
-// Element `index` of the group that starts at vector register `reg`, as the type T.
-template <class T>
-T get(const cp::ExecContext &ctx, uint32_t lane, uint32_t reg, uint64_t index) {
-  const uint64_t per_register = ctx.vlen_bits() / 8 / sizeof(T);
-  T value;
-  std::memcpy(&value,
-              ctx.vreg<unsigned char>(lane, reg + index / per_register) +
-                  index % per_register * sizeof(T),
-              sizeof(T));
-  return value;
-}
-
-template <class T>
-void put(const cp::ExecContext &ctx, uint32_t lane, uint32_t reg, uint64_t index, T value) {
-  const uint64_t per_register = ctx.vlen_bits() / 8 / sizeof(T);
-  std::memcpy(ctx.vreg_mut<unsigned char>(lane, reg + index / per_register) +
-                  index % per_register * sizeof(T),
-              &value, sizeof(T));
 }
 
 template <class T>
