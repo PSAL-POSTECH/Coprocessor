@@ -42,6 +42,7 @@ its range is a `ParamError`:
 | `tpu_mxu_issue_slots` | at least 1 |
 | `tpu_mxu_word_a_cycle` | 0 a row a cycle, 1 a word a cycle |
 | `tpu_mxu_int8_macs_per_pe` | 1 or 2 |
+| `tpu_mxu_fp8_rows_a_cycle` | 2 or 4: 8-bit float rows a cycle under `tpu_mxu_word_a_cycle` |
 | `tpu_mxu_delay_cycles` | line length, at least 1; a systolic array's is `2 x registers x lanes - 1` |
 
 ### Instructions
@@ -100,7 +101,7 @@ First `can_start()` runs the checks below. A failed check with a reason is a fau
   array.
 - **`vmatmul`.** Takes an `issue` slot and the array's `input_issue`, waits until `input.available() >= vl x rows_in_word`,
   puts all its rows in the input queue, the first of each entry tagged with the entry's rows (`rows_a_cycle`):
-  a word under `tpu_mxu_word_a_cycle`, else one row; int8 `tpu_mxu_int8_macs_per_pe` times a 16-bit entry. Completes in the
+  a word under `tpu_mxu_word_a_cycle`, else one row; int8 `tpu_mxu_int8_macs_per_pe` times a 16-bit entry, 8-bit floats `tpu_mxu_fp8_rows_a_cycle` a cycle. Completes in the
   cycle. Spike makes the outputs of all its rows when it is carried out, after the latch.
 
 Checks, in order (`can_start()`):

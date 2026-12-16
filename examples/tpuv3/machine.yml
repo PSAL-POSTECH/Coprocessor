@@ -17,6 +17,7 @@ tpu_mxu_registers: 1
 tpu_mxu_issue_slots: 1
 tpu_mxu_word_a_cycle: 0
 tpu_mxu_int8_macs_per_pe: 1
+tpu_mxu_fp8_rows_a_cycle: 4
 tpu_mxu_delay_cycles: 255
 # Norrie et al., IEEE Micro 2021, p.7; CACM 2020, Table 3.
 core_freq_mhz: 940

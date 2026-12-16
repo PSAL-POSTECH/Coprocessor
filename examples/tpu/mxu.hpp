@@ -1,6 +1,6 @@
 // A TPU model's matrix unit: `tpu_mxu_units` arrays of tpu_mxu_registers x lanes each way, an
-// operand that many registers; tpu_mxu_issue_slots, tpu_mxu_word_a_cycle and
-// tpu_mxu_int8_macs_per_pe set its issue slots and its rows a cycle. Every key is required. Each
+// operand that many registers; tpu_mxu_issue_slots, tpu_mxu_word_a_cycle, tpu_mxu_int8_macs_per_pe
+// and tpu_mxu_fp8_rows_a_cycle set its issue slots and its rows a cycle. Every key is required. Each
 // array: an input queue -> a line of tpu_mxu_delay_cycles -> one output queue per half of its
 // columns. The field at 19:15: [1:0] what
 // a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0, a single, is no operand format
@@ -66,6 +66,7 @@ class Mxu : public cp::Unit {
   static constexpr uint32_t DEPTH     = 0x18;
   static constexpr uint32_t ADD       = 0x8;
   static constexpr uint32_t INT8      = 1;
+  static constexpr uint32_t FP8       = 2;
   static constexpr uint32_t ARRAY     = 0xF;
   static constexpr uint32_t E5M2_RD   = 0x10;
   static constexpr uint32_t LINE_ROWS = 4;
@@ -127,9 +128,17 @@ class Mxu : public cp::Unit {
           INT8_MACS_KEY, config.get(INT8_MACS_KEY),
           "is not 1 or 2: an int8 row a cycle is the work of one or two 16-bit rows");
     }
+    const uint64_t fp8 =
+        required(config, FP8_ROWS_KEY, "8-bit float rows a cycle under tpu_mxu_word_a_cycle, 2 or 4");
+    if (fp8 != 2 && fp8 != 4) {
+      throw cp::ParamError(
+          FP8_ROWS_KEY, config.get(FP8_ROWS_KEY),
+          "is not 2 or 4: 8-bit floats enter at a 16-bit word's rate or a word of four a cycle");
+    }
     registers_      = static_cast<uint32_t>(registers);
     word_a_cycle_   = word;
     int8_macs_      = static_cast<uint32_t>(macs);
+    fp8_rows_       = static_cast<uint32_t>(fp8);
     const uint64_t stages = required(config, DELAY_KEY, "the cycles of each array's line");
     if (stages < 1 || stages > UINT32_MAX) {
       throw cp::ParamError(DELAY_KEY, config.get(DELAY_KEY), "is not a delay in cycles");
@@ -369,6 +378,9 @@ class Mxu : public cp::Unit {
   uint32_t rows_a_cycle(uint32_t format) const {
     if (format == INT8) {
       return (word_a_cycle_ ? 2 : 1) * int8_macs_;
+    }
+    if (format == FP8) {
+      return word_a_cycle_ ? fp8_rows_ : 1;
     }
     return word_a_cycle_ ? rows_in_word(format) : 1;
   }
@@ -1092,6 +1104,7 @@ class Mxu : public cp::Unit {
   static constexpr const char *SLOTS_KEY     = "tpu_mxu_issue_slots";
   static constexpr const char *WORD_KEY      = "tpu_mxu_word_a_cycle";
   static constexpr const char *INT8_MACS_KEY = "tpu_mxu_int8_macs_per_pe";
+  static constexpr const char *FP8_ROWS_KEY  = "tpu_mxu_fp8_rows_a_cycle";
 
   cp::Port                    entry_{*this, "input", 1};
   Counter                      rows_{*this, "rows", 1};
@@ -1103,6 +1116,7 @@ class Mxu : public cp::Unit {
   uint32_t                     registers_    = 1;
   bool                         word_a_cycle_ = false;
   uint32_t                     int8_macs_    = 1;
+  uint32_t                     fp8_rows_     = 4;
   size_t                       units_        = 1;
 };
 
