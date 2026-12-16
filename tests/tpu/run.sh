@@ -119,11 +119,11 @@ report "exit ${rc[xlu-fold]}, lines $folded, commits $(times xlu-fold "commit xl
 wide=$(said xlu-wide "issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0")
 report "exit ${rc[xlu-wide]}, lines $wide, commits $(times xlu-wide "commit xlu_pop: 7 cycles after its issue")" \
   "exit 0, lines 1, commits 1" \
-  "with tpu_xlu_elements_per_cycle: 2 both elements enter the stages in one cycle: the pop ends a cycle sooner, in 7"
+  "with tpu_xlu_bytes_per_cycle: 1024 (two 32-bit elements on 128 lanes) both elements enter the stages in one cycle: the pop ends a cycle sooner, in 7"
 issued=$(said xlu-issue "issue xlu_pop: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0")
 report "exit ${rc[xlu-issue]}, lines $issued, commits $(times xlu-issue "commit xlu_pop: 9 cycles after its issue")" \
   "exit 0, lines 1, commits 1" \
-  "with tpu_xlu_issue_per_cycle: 2 the pop issues in the push's cycle, before the push's elements are in the input queue, and ends in the same cycle as when issued a cycle later: 9 after its own issue"
+  "with tpu_xlu_issue_width: 2 the pop issues in the push's cycle, before the push's elements are in the input queue, and ends in the same cycle as when issued a cycle later: 9 after its own issue"
 
 delay=$(said xlu "issue xlu_push: the first, input queue 0, output queue 0" \
   "issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0")
@@ -137,7 +137,7 @@ report "exit ${rc[xlu-pattern]}, sets $(lines xlu-pattern "issue xlu_set_pattern
 
 report "commits $(times xlu-pattern "commit xlu_pop: 8 cycles after its issue") and $(times xlu-move "commit xlu_pop: 11 cycles after its issue"), $(times xlu-move-exchange "commit xlu_pop: 8 cycles after its issue")" \
   "commits 2 and 2, 2" \
-  "a move's tile passes tpu_xlu_move_latency_cycles (6 in xlu_move.yml): its first pops commit in 11, 3 cycles later than through 3 stages; an exchange's tile keeps tpu_xlu_latency_cycles, 8"
+  "a move's tile passes tpu_xlu_move_latency_cycles (6 in xlu_move.yml): its first pops commit in 11, 3 cycles later than through 3 stages; an exchange's tile keeps tpu_xlu_fold_latency_cycles, 8"
 
 pushes=("issue xlu_push: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 0" \
   "issue xlu_push: 8 cycles after the last issue, 0 in flight, input queue 1, output queue 0")

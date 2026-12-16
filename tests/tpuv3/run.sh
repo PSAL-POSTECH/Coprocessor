@@ -14,7 +14,13 @@ report() {
 
 # on_gem5 <run> <program> <machine.yml> [model]
 on_gem5() {
-  gem5_run "$BUILD/m5out-tpuv3-$1" "${4:-$MODEL}" "$3" "$BUILD/tpuv3-$2" --max-ticks 100000000 > "$BUILD/tpuv3-$1.gem5.log" 2>&1
+  local machine=$3
+  # libtpuv6e.so holds numbered XLUs: its machine says how many (tpu_xlu_count), the v6e's two.
+  if [ "${4:-}" = "$BUILD/libtpuv6e.so" ]; then
+    machine="$BUILD/tpuv3-$1.v6e.yml"
+    { cat "$3"; echo "tpu_xlu_count: 2"; } > "$machine"
+  fi
+  gem5_run "$BUILD/m5out-tpuv3-$1" "${4:-$MODEL}" "$machine" "$BUILD/tpuv3-$2" --max-ticks 100000000 > "$BUILD/tpuv3-$1.gem5.log" 2>&1
   rc[$1]=$?
 }
 

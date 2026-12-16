@@ -705,7 +705,7 @@ xlu_push ─► queue ─► [ stages | moves ] ─► buffer ══ first pop �
 ```
 
 Instructions wait in `insns()` in order; only the head works, and a start
-spends one slot of `issue` (`tpu_xlu_issue_per_cycle` a cycle;
+spends one slot of `issue` (`tpu_xlu_issue_width` a cycle;
 [xlu.hpp:139](xlu.hpp#L139), [158-164](xlu.hpp#L158-L164)).
 
 - A push of `vl` elements, of any kind, waits at the head for room for all of
@@ -730,7 +730,7 @@ spends one slot of `issue` (`tpu_xlu_issue_per_cycle` a cycle;
   `tpu: xlu pop: 8 elements asked, 3 left`.
 
 How long the stages are on hardware is not known to this model: the 10 of
-`tpu_xlu_latency_cycles` is a placeholder ([xlu.hpp:396-397](xlu.hpp#L396-L397)).
+`tpu_xlu_fold_latency_cycles` is a placeholder ([xlu.hpp:396-397](xlu.hpp#L396-L397)).
 [tpuv6e](../tpuv6e/README.md) gives what was measured on a v6e.
 
 ### One tile, cycle by cycle
@@ -771,7 +771,7 @@ and commits 8 cycles after its issue, as above):
 
 - `tests/tpu/xlu_wide.yml` (`tpu_xlu_elements_per_cycle: 2`): both elements
   enter in one cycle, and the pop commits 7 cycles after its issue.
-- `tests/tpu/xlu_issue.yml` (`tpu_xlu_issue_per_cycle: 2`): the pop issues in
+- `tests/tpu/xlu_issue.yml` (`tpu_xlu_issue_width: 2`): the pop issues in
   the push's cycle, and both start at the head in the next:
 
 ```
@@ -1039,15 +1039,15 @@ Systolic and Msa
   array is empty; needs the queue.
 
 Xlu
-- `tpu_xlu_latency_cycles` (10, a placeholder): its stages for a tile whose first
+- `tpu_xlu_fold_latency_cycles` (10, a placeholder): its stages for a tile whose first
   push is a fold or an exchange; at least 1.
-- `tpu_xlu_move_latency_cycles` (`tpu_xlu_latency_cycles`): its stages for a tile
+- `tpu_xlu_move_latency_cycles` (`tpu_xlu_fold_latency_cycles`): its stages for a tile
   whose first push is a move; at least 1.
-- `tpu_xlu_queue_entries` (256): its input queue; at least 1. The buffer and
+- `tpu_xlu_input_entries` (256): its input queue; at least 1. The buffer and
   the output queue hold 65535.
 - `tpu_xlu_elements_per_cycle` (1): elements entering the stages a cycle; a
-  group carries as many as divide `vl`; 1 to `tpu_xlu_queue_entries`.
-- `tpu_xlu_issue_per_cycle` (1): XLU instructions accepted a cycle, and starts
+  group carries as many as divide `vl`; 1 to `tpu_xlu_input_entries`.
+- `tpu_xlu_issue_width` (1): XLU instructions accepted a cycle, and starts
   a cycle at the head; at least 1.
 
 All

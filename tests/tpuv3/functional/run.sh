@@ -31,6 +31,11 @@ sed 's/^vpu_num_lanes: 4/vpu_num_lanes: 8/' "$MACHINE/machine.yml" > "$OUT/machi
 # on_model <name> <model> <machine.yml> -- <program> [arguments]: standard output to $OUT/<name>.out.
 on_model() {
   local name=$1 model=$2 machine=$3; shift 4
+  # libtpuv6e.so holds numbered XLUs: its machine says how many (tpu_xlu_count), the v6e's two.
+  if [ "$model" = tpuv6e ]; then
+    { cat "$machine"; echo "tpu_xlu_count: 2"; } > "$OUT/$name.v6e.yml"
+    machine="$OUT/$name.v6e.yml"
+  fi
   sim_command "$SIM" "$BUILD/lib$model.so" "$machine" --kernel-addr=$KERNEL_RANGE || return
   timeout 900 "${SIM_COMMAND[@]}" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
 }

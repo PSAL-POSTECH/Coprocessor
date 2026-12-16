@@ -12,10 +12,10 @@ semantics are in `docs/design/ENGINE.md` (§2 timing, §3 per-cycle order and vi
  issue ─► insns() Queue<Insn> (2W, W pushes a cycle)   in order; only the head works; a start spends 1 of issue_
               │ push / push_reduce (vl elements, once input_ has room for all)      │ xlu_pop
               ▼                                                                     │
-        input_  Queue<Element>  (tpu_xlu_queue_entries)                             │
+        input_  Queue<Element>  (tpu_xlu_input_entries)                             │
               │ the head's group of gcd(vl, tpu_xlu_elements_per_cycle) elements, one group a cycle
               ▼                                                                     │
-        stages_ Pipeline<Group> (tpu_xlu_latency_cycles, 1)   a fold's / exchange's tile
+        stages_ Pipeline<Group> (tpu_xlu_fold_latency_cycles, 1)   a fold's / exchange's tile
         moves_  Pipeline<Group> (tpu_xlu_move_latency_cycles, 1)   a move's tile (the tile's first push decides)
               │ taken the cycle they are visible
               ▼                                                                     │
@@ -91,7 +91,7 @@ the tile is visible in `buffer_` from e + L + 1 (L = the pipeline's latency), th
 slots are poppable and the pop complete at e + L + 3 (this follows from `xlu.hpp:175-212`, `439-494` and
 `include/cp/pipeline.hpp:15-17`). Tests that pin it, with a push of 2 followed by its pop, L = 3, one element a
 cycle: the pop commits 8 cycles after its issue; with `tpu_xlu_elements_per_cycle: 2` 7; with `tpu_xlu_move_latency_cycles: 6`
-for a move 11, an exchange 8 (`tests/tpu/run.sh:117-143`). With `tpu_xlu_issue_per_cycle: 2` the pop is issued in the
+for a move 11, an exchange 8 (`tests/tpu/run.sh:117-143`). With `tpu_xlu_issue_width: 2` the pop is issued in the
 push's cycle, with the input queue still 0, and commits 9 after its own issue (`tests/tpu/run.sh:126-129`).
 
 The push after a pop waits at the head until the pop ends (7 cycles in `tests/tpu/run.sh:145-152`); pops behind a pop
@@ -132,12 +132,12 @@ moves any more: ...`, exit 1 (`src/cp.cc:233-248`).
 
 | key | default | accepted | meaning |
 |---|---|---|---|
-| `tpu_xlu_latency_cycles` | 10, a placeholder (`xlu.hpp:8-9`) | 1 to `UINT32_MAX` | `stages_` depth |
-| `tpu_xlu_move_latency_cycles` | `tpu_xlu_latency_cycles` | 1 to `UINT32_MAX` | `moves_` depth |
-| `tpu_xlu_queue_entries` | 256 | 1 to `UINT32_MAX` | `input_` capacity |
+| `tpu_xlu_fold_latency_cycles` | 10, a placeholder (`xlu.hpp:8-9`) | 1 to `UINT32_MAX` | `stages_` depth |
+| `tpu_xlu_move_latency_cycles` | `tpu_xlu_fold_latency_cycles` | 1 to `UINT32_MAX` | `moves_` depth |
+| `tpu_xlu_input_entries` | 256 | 1 to `UINT32_MAX` | `input_` capacity |
 | `vpu_num_lanes` | 128 | 1 to 65535 | result slots of an exchange |
-| `tpu_xlu_elements_per_cycle` | 1 | 1 to `tpu_xlu_queue_entries` | width of `elements`; group size is `gcd(vl, width)` |
-| `tpu_xlu_issue_per_cycle` | 1 | at least 1 | width of `issue_`, and `insns()` is 2W deep taking W a cycle (`xlu.hpp:151`) |
+| `tpu_xlu_elements_per_cycle` | 1 | 1 to `tpu_xlu_input_entries` | width of `elements`; group size is `gcd(vl, width)` |
+| `tpu_xlu_issue_width` | 1 | at least 1 | width of `issue_`, and `insns()` is 2W deep taking W a cycle (`xlu.hpp:151`) |
 
 A refused value is a `cp::ParamError` thrown by `configure` (`src/cp.cc:48-49`), which stops the run before anything is
 issued.

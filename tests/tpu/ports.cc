@@ -40,7 +40,7 @@ class Run {
     cp_params config = {nullptr, [](void *, const char *key) -> const char * {
                             static const std::map<std::string, std::string> machine = {
                                 {"vpu_num_lanes", "4"},          {"tpu_systolic_queue_entries", "8"},
-                                {"tpu_xlu_latency_cycles", "3"}, {"tpu_xlu_queue_entries", "8"},
+                                {"tpu_xlu_fold_latency_cycles", "3"}, {"tpu_xlu_input_entries", "8"},
                                 {"tpu_sfu_latency_cycles", "4"}, {"vpu_spad_size_kb_per_lane", "512"}};
                             const auto found = machine.find(key);
                             return found == machine.end() ? nullptr : found->second.c_str();

@@ -2,3 +2,4 @@
 cp_trace: 1
 vpu_num_lanes: 4
 tpu_mxu_queue_entries: 8
+tpu_xlu_count: 2
