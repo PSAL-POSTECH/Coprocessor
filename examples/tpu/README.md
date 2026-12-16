@@ -1,18 +1,18 @@
 # tpu
 
 `libtpu.so` (model name `tpu`) is a TPU's vector-side units on the two custom
-opcodes. It is five `cp::Component`s in one `tpu::Coprocessor`. Each unit
+opcodes. It is five `cp::Unit`s in one `cp::Model`. Each unit
 writes one `cycle()` over its blocks (ports, queues, pipelines) and says,
 per instruction, what it computes. gem5 runs that `cycle` for the timing;
 Spike runs the same `cycle` for the values. How the cp engine works
-(`cp::Port`, `cp::Queue`, `cp::Pipeline`, a component's `insns()`,
-`complete`, `fault`) is in the [root README](../../README.md). This page is
+(`cp::Port`, `cp::Queue`, `cp::Pipeline`, a unit's `insns()`,
+`complete`, `fail`) is in the [root README](../../README.md). This page is
 about the tpu units.
 
 ```mermaid
 flowchart LR
-  I["custom-2 / custom-1<br>instruction"] --> M{"tpu::Coprocessor<br>tpu.cc:13"}
-  M -->|"verf ... vexp, sfu_push, sfu_pop"| S["tpu::Sfu<br>SFU"]
+  I["custom-2 / custom-1<br>instruction"] --> M{"Tpu (cp::Model)<br>tpu.cc:13"}
+  M -->|"sfu_push, sfu_pop"| S["tpu::Sfu<br>SFU"]
   M -->|"vlane_idx, compute, pack, unpack,<br>dma_config_desc, mvin, mvout ..."| C["tpu::Misc<br>MISC"]
   M -->|"input push, weight push, pop"| Y["tpu::Systolic<br>SYSTOLIC"]
   M -->|"xlu_push, xlu_set_pattern,<br>xlu_push_reduce, xlu_pop"| X["tpu::Xlu<br>XLU"]
@@ -22,11 +22,11 @@ flowchart LR
 - [tpu.cc:18-22](tpu.cc#L18-L22) lists the units and the names their
   statistics use: `SFU`, `MISC`, `SYSTOLIC`, `XLU`, `MSA`. An instruction goes
   to the first unit whose encoding matches it
-  ([vcix_cp.hpp:369-375](../../include/vcix_cp.hpp#L369-L375)). Nothing on
+  (`cp::Model::decode`, [src/cp.cc](../../src/cp.cc)). Nothing on
   custom-3 is owned.
-- [machine.hpp](machine.hpp) is `tpu::Coprocessor`, a `cp::Coprocessor` plus
-  one key, `tpu_trace` ([below](#reading-tpu_trace)), and `tpu::Component`, a
-  `cp::Component` that adds its queues to the trace.
+- [machine.hpp](machine.hpp) holds `tpu::message`, the text of a fault. The
+  trace key, `cp_trace` ([below](#reading-cp_trace)), is `cp::Model`'s; a unit
+  adds its queues to it by overriding `cp::Unit::trace_queues`.
 - [mxu.hpp](mxu.hpp) is in this directory, but `libtpu.so` does not hold it.
   It is the matrix unit of [tpuv6e](../tpuv6e/README.md) and
   [tpuv3](../tpuv3/README.md) (`tpuv6e.cc:29`, `tpuv3.cc:30`), which also use
@@ -38,8 +38,8 @@ Contents: [Encodings](#encodings) · [Sfu](#sfu-special-functions-and-the-eup) �
 [Misc](#misc-one-cycle-instructions-and-the-dma) ·
 [Systolic](#systolic-the-systolic-array) · [Msa](#msa-the-multi-precision-array) ·
 [Xlu](#xlu-the-cross-lane-unit) · [When a run ends](#when-the-model-ends-a-run) ·
-[Keys](#keys-read-from-the-machine-description) · [Statistics](#statistics-each-components-counters) ·
-[tpu_trace](#reading-tpu_trace) · [Where the values come from](#where-the-values-come-from) ·
+[Keys](#keys-read-from-the-machine-description) · [Statistics](#statistics-each-units-counters) ·
+[cp_trace](#reading-cp_trace) · [Where the values come from](#where-the-values-come-from) ·
 [The gem5 machine](#the-gem5-machine) · [Running the examples](#running-the-examples-on-this-page)
 
 ## Encodings
@@ -51,13 +51,6 @@ the last immediate is the field at bits 19:15.
 
 ```
 custom-2 (opcode 0x5B)
-  sf.vc.v.iv 0x0, v14, v13, 0     0x20d0375b   verf                   Sfu
-  sf.vc.v.iv 0x1, v13, v12, 0     0x24c036db   vtanh                  Sfu
-  sf.vc.v.iv 0x2, v15, v14, 0     0x28e037db   vsin   (field 0)       Sfu
-  sf.vc.v.iv 0x2, v16, v15, 1     0x28f0b85b   vcos   (field 1)       Sfu
-  sf.vc.v.iv 0x2, v17, v16, 2     0x290138db   vlog   (field 2)       Sfu
-  sf.vc.v.iv 0x2, v18, v17, 3     0x2911b95b   vatan  (field 3)       Sfu
-  sf.vc.v.iv 0x3, v8, v1, 0       0x2c10345b   vexp                   Sfu
   sf.vc.vv   0x3, 0x0, v8, v8     0x2e84005b   sfu_push               Sfu
   sf.vc.v.x  0x3, 0x0, v24, zero  0x0c004c5b   sfu_pop                Sfu
   sf.vc.v.i  0x0, 0, v1, 0        0x000030db   vlane_idx              Misc
@@ -87,11 +80,11 @@ custom-1 (opcode 0x2B): .insn r 0x2b, 3, <funct7>, x0, a0, a1
 ```
 
 The match words and masks are each unit's `cp::Encoding` constants, registered
-in its constructor: [sfu.hpp:35-43](sfu.hpp#L35-L43),
+in its constructor: [sfu.hpp:53-55](sfu.hpp#L53-L55),
 [misc.hpp:28-38](misc.hpp#L28-L38), [systolic.hpp:53-55](systolic.hpp#L53-L55),
 [msa.hpp:28-29](msa.hpp#L28-L29), [xlu.hpp:73-76](xlu.hpp#L73-L76). Most masks
-are `0xFE00707F`: funct6, vm, funct3 and the opcode. vsin, vcos, vlog, vatan,
-unpack_lo and unpack_hi also match the field (`0xFE0FF07F`). sfu_push and
+are `0xFE00707F`: funct6, vm, funct3 and the opcode. unpack_lo and unpack_hi
+also match the field (`0xFE0FF07F`). sfu_push and
 xlu_push differ only in funct3 (`0x2E00005B` and `0x2E00305B`).
 
 <details><summary>Reproduce</summary>
@@ -106,126 +99,102 @@ riscv64-unknown-elf-objdump -d build/tpu-msa | awk '/<main>:/,/ret/' | grep -E '
 ```
 </details>
 
-## Sfu: special functions and the EUP
+## Sfu: the EUP
 
-`tpu::Sfu` has one pipeline, the EUP: `eup`, a `cp::Pipeline` of
-`tpu_sfu_latency_cycles` stages that takes one register a cycle
-([sfu.hpp:168-171](sfu.hpp#L168-L171) lists its blocks). The seven special
-functions and `sfu_push` share it: a special function sends its group's
-registers through it and writes `vd = f(vs2)` when the last one leaves;
-`sfu_push` queues registers for it and `sfu_pop` takes them back. A queued push
-register enters before a special function's next register.
+`tpu::Sfu` is the v6e's EUP: an input queue, `eup`, a `cp::Pipeline` of
+`tpu_sfu_latency_cycles` stages that takes one register a cycle, and an
+output queue. Its two instructions are `sfu_push`, which sends registers in,
+and `sfu_pop`, which takes the results back later. Every transcendental is a
+push of `f(vs2)` and a pop of its result: no instruction of the unit writes a
+vector register but the pop. Work placed between them hides the latency.
 
 ```
  insns() ──head, one a cycle──► counted: SFU.instructions
-    │ verf .. vexp: one register a cycle          │ sfu_push                 ▲ sfu_pop
-    ▼                                             ▼                          │
- eup, tpu_sfu_latency_cycles stages ◄─1 a cycle── eup_input ──► eup ──► eup_output
-    │ a special function's last register out: vd written (Spike), complete()
+    │ sfu_push                                    ▲ sfu_pop
+    ▼                                             │
+ eup_input ──1 a cycle──► eup, tpu_sfu_latency_cycles stages ──► eup_output
 ```
-
-### Seven special functions
 
 An instruction is accepted into `insns()` at its issue (2 deep, one a cycle).
-At the next `cycle` the head puts its first register into the EUP and counts in
-`instructions` ([sfu.hpp:76-80](sfu.hpp#L76-L80), [120-121](sfu.hpp#L120-L121)); the
-register is done `tpu_sfu_latency_cycles` (default 10) later, when `cycle`
-takes it, writes `vd` on Spike and calls `complete()`
-([sfu.hpp:63-70](sfu.hpp#L63-L70)). So a special function of one register
-issued at t is ready at t + 1 + 10; a group of m registers enters one a cycle
-and is ready at t + m + 10. Any number can be in the EUP at once.
+`cycle` is one function: the EUP's finished register moves into `eup_output`
+(if it has room, else the pipeline holds), the front of `eup_input` enters
+the EUP, then the head instruction works (`issue_head()`):
+
+- **`sfu_push`** (`sf.vc.vv 3`): at the head it computes `f(vs2)` of each
+  register of its group (Spike) into `eup_input`, as many as fit a cycle, and
+  completes with the last. `f` is named by the immediate at bits 11:7; the
+  nine are listed below. A field of 9 or more is a `fail`.
+- **`sfu_pop`** (`sf.vc.v.x 3`): accepted at once; at the head it takes every
+  visible register of `eup_output` it still needs, each cycle, writes it to
+  `vd` and completes with the last. A pop with nothing left anywhere (input
+  queue, EUP and output queue empty) is a `fail`:
+  `tpu: sfu_pop: lane 0 has no pushed result left`.
+- Widths: singles only, for both. Another width is a `fail` as the
+  instruction reaches the head: a push on halves or doubles ends the run
+  ([below](#when-the-model-ends-a-run)).
+
+| field | f | field | f | field | f |
+|---|---|---|---|---|---|
+| 0 | `2^x` | 3 | `sin` | 6 | `atan` |
+| 1 | `erf` | 4 | `cos` | 7 | `log2` |
+| 2 | `tanh` | 5 | `log` | 8 | `1 / x` |
+
+`exp` is a push of `x * log2(e)` with field 0, as on the v6e (`vpow2`). On
+x86-64 the functions with a libmvec symbol (`_ZGVdN8v_*`) compute eight lanes
+a call and the tail of a row with libm; `1 / x` is a plain division; arm64
+stays scalar libm.
+
+A push issued at t is in `eup_input` at t + 1 (it commits then), enters the EUP
+at t + 2 and leaves `tpu_sfu_latency_cycles` later; a pop that waits for it
+commits one cycle after that. A group of m registers enters one a cycle.
+
+`tests/tpu/sfu.S` issues five pushes of `2^x`, their five pops, then three
+links of a chain: a push of `1/x`, `log2` and `erf`, each of what the pop
+before it returned, and its pop. On gem5 with `tests/tpu/trace.yml`:
 
 ```
-cycle    0     1     2     3     4     5  ...  11    12    13    14    15
-issue   vexp  vexp  vexp  vexp  vexp
-in EUP        #1    #2    #3    #4    #5
-done                                           #1    #2    #3    #4    #5
+[cp] issue sfu_push: the first, input queue 0, output queue 0
+[cp] commit sfu_push: 1 cycles after its issue
+[cp] issue sfu_push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 0
+...                                                   (four times in all)
+[cp] issue sfu_pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 0
+[cp] issue sfu_pop: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] commit sfu_pop: 8 cycles after its issue         (the first two pops, waiting for their rows)
+[cp] commit sfu_pop: 8 cycles after its issue
+[cp] issue sfu_pop: 8 cycles after the last issue, 0 in flight, input queue 0, output queue 1
+[cp] commit sfu_pop: 1 cycles after its issue         (the next three find their rows)
+...
+[cp] issue sfu_push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
+[cp] commit sfu_push: 1 cycles after its issue
+[cp] issue sfu_pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 0
+[cp] commit sfu_pop: 12 cycles after its issue
+[cp] issue sfu_push: 12 cycles after the last issue, 0 in flight, input queue 0, output queue 0
+...                                                   (each link of the chain the same)
 ```
 
-`tests/tpu/sfu.S` issues five independent `vexp`, then a chain of six, each
-reading the one before it. On gem5 with `tests/tpu/trace.yml`:
-
-```
-[tpu] issue vexp: the first
-[tpu] issue vexp: 1 cycles after the last issue, 1 in flight
-[tpu] issue vexp: 1 cycles after the last issue, 2 in flight
-[tpu] issue vexp: 1 cycles after the last issue, 3 in flight
-[tpu] issue vexp: 1 cycles after the last issue, 4 in flight
-[tpu] commit vexp: 11 cycles after its issue          (5 times)
-[tpu] issue vtanh: 11 cycles after the last issue, 0 in flight
-[tpu] commit vtanh: 11 cycles after its issue
-[tpu] issue verf: 11 cycles after the last issue, 0 in flight
-...                                                   (vsin, vcos, vlog, vatan the same)
-```
-
-With `tpu_sfu_latency_cycles: 4`, every 11 above becomes 5.
+A link of the chain is 1 + 12 cycles: the pop commits 1 + 10 + 1 cycles after
+its issue, and its reader is issued then. With `tpu_sfu_latency_cycles: 4`
+the first two pops commit 2 cycles after their issue and every 12 above is 6.
 
 <details><summary>Reproduce</summary>
 
-`sfu.S` on `tests/tpu/trace.yml`, and on a description of `tpu_trace: 1` and
+`sfu.S` on `tests/tpu/trace.yml`, and on a description of `cp_trace: 1` and
 `tpu_sfu_latency_cycles: 4`, as [Running the examples](#running-the-examples-on-this-page)
 runs a program on gem5.
 </details>
-
-The unit's `cycle` is one function ([sfu.hpp:62-81](sfu.hpp#L62-L81)); its
-head's work is `head()` ([sfu.hpp:93-123](sfu.hpp#L93-L123)):
-
-```cpp
-void cycle() override {
-  if (eup_.length()) {                                   // the EUP's finished register leaves
-    const Row &out = eup_.front();
-    if (out.special) {                                    // a special function's: the last completes it
-      const Row row = eup_.pop();
-      if (row.j + 1 == cp::group_size(row.insn)) {
-        values([&](const Host &host) { special_function(host, row.insn); });   // Spike only: vd[i] = f(vs2[i])
-        complete(row.insn);
-      }
-    } else if (eup_output_.push(std::move(eup_.front().pushed))) {   // a pushed one: into the output queue
-      eup_.pop();
-    }
-  }
-  if (eup_input_.length() && eup_.push(Row{Insn{}, 0, false, eup_input_.front()})) eup_input_.pop();
-  if (insns().length() && head(insns().front())) {   // the head: a register in, or a push / pop step
-    insns().pop();
-    instructions_.add(1);
-    moved_ = 0;
-  }
-}
-```
-
-- gem5 and Spike run the same `cycle`. Only `values(...)` differs: on Spike it
-  runs the lambda (`special_function`, `pushed`, `popped`); on gem5 nothing.
-- Widths: halves and singles for all seven; doubles only for `vlog` and
-  `vatan` ([sfu.hpp:148-152](sfu.hpp#L148-L152)). Another width is a `fault`
-  as the instruction reaches the head ([sfu.hpp:95-98](sfu.hpp#L95-L98)): a
-  `vexp` on doubles ends the run ([below](#when-the-model-ends-a-run)).
-
-### The EUP: sfu_push and sfu_pop
-
-`sfu_push` and `sfu_pop` also belong to `tpu::Sfu`. They are the v6e's EUP.
-
-- **`sfu_push`**: at the head it pushes its group's registers into `eup_input`,
-  as many as fit a cycle, each element as `2^x` (Spike), and completes with
-  the last ([sfu.hpp:99-107](sfu.hpp#L99-L107)). The EUP then takes them one
-  a cycle, and each leaves into `eup_output` `tpu_sfu_latency_cycles` later.
-- **`sfu_pop`**: accepted at once; at the head it takes every visible register
-  of `eup_output` it still needs, each cycle, and completes with the last
-  ([sfu.hpp:108-119](sfu.hpp#L108-L119)). A pop with nothing left anywhere
-  (input queue, EUP and output queue empty) is a `fault`:
-  `tpu: sfu_pop: lane 0 has no pushed result left`.
 
 [eup.S](#running-the-examples-on-this-page), two pushes of a group of eight
 registers and their two pops, on gem5 with `tests/tpu/trace.yml`:
 
 ```
-[tpu] issue sfu_push: the first, input queue 0, output queue 0
-[tpu] commit sfu_push: 1 cycles after its issue
-[tpu] issue sfu_push: 1 cycles after the last issue, 0 in flight, input queue 8, output queue 0
-[tpu] commit sfu_push: 1 cycles after its issue
-[tpu] issue sfu_pop: 1 cycles after the last issue, 0 in flight, input queue 15, output queue 0
-[tpu] issue sfu_pop: 1 cycles after the last issue, 1 in flight, input queue 14, output queue 0
-[tpu] commit sfu_pop: 18 cycles after its issue
-[tpu] commit sfu_pop: 25 cycles after its issue
+[cp] issue sfu_push: the first, input queue 0, output queue 0
+[cp] commit sfu_push: 1 cycles after its issue
+[cp] issue sfu_push: 1 cycles after the last issue, 0 in flight, input queue 8, output queue 0
+[cp] commit sfu_push: 1 cycles after its issue
+[cp] issue sfu_pop: 1 cycles after the last issue, 0 in flight, input queue 15, output queue 0
+[cp] issue sfu_pop: 1 cycles after the last issue, 1 in flight, input queue 14, output queue 0
+[cp] commit sfu_pop: 18 cycles after its issue
+[cp] commit sfu_pop: 25 cycles after its issue
 ```
 
 The first push's eight registers enter the EUP one a cycle from cycle 2; the
@@ -249,22 +218,22 @@ one slot of the `issue` port, writes its values (Spike) and completes
 ([misc.hpp:60-75](misc.hpp#L60-L75)). So each is done one cycle after its
 issue.
 
-`tests/tpu/one_cycle.S` runs a `vexp`, a weight push that reads it, then the
+`tests/tpu/one_cycle.S` runs an `sfu_push`, its `sfu_pop`, a weight push that reads the result, then the
 eight Misc instructions. On gem5 (`examples/gem5_se.py`, `tests/tpu/trace.yml`)
 they go two a cycle. "0 cycles after the last issue" is the second of a pair:
 
 ```
-[tpu] issue vlane_idx: 0 cycles after the last issue, 1 in flight
-[tpu] commit vlane_idx: 1 cycles after its issue
-[tpu] issue compute: 1 cycles after the last issue, 0 in flight
-[tpu] issue dma_config_desc: 0 cycles after the last issue, 1 in flight
-[tpu] commit compute: 1 cycles after its issue
-[tpu] commit dma_config_desc: 1 cycles after its issue
-[tpu] issue dma_index_key: 1 cycles after the last issue, 0 in flight
-[tpu] issue mvin: 0 cycles after the last issue, 1 in flight
+[cp] issue vlane_idx: 0 cycles after the last issue, 1 in flight
+[cp] commit vlane_idx: 1 cycles after its issue
+[cp] issue compute: 1 cycles after the last issue, 0 in flight
+[cp] issue dma_config_desc: 0 cycles after the last issue, 1 in flight
+[cp] commit compute: 1 cycles after its issue
+[cp] commit dma_config_desc: 1 cycles after its issue
+[cp] issue dma_index_key: 1 cycles after the last issue, 0 in flight
+[cp] issue mvin: 0 cycles after the last issue, 1 in flight
 ...
-[tpu] issue mvout: 1 cycles after the last issue, 0 in flight
-[tpu] commit mvout: 1 cycles after its issue
+[cp] issue mvout: 1 cycles after the last issue, 0 in flight
+[cp] commit mvout: 1 cycles after its issue
 ```
 
 The width is a key. On the [generic gem5 machine](#the-gem5-machine), whose CPU
@@ -281,9 +250,9 @@ issues up to 12 instructions a cycle, the same program gives:
 
 `one_cycle.S` on `tests/tpu/trace.yml`, on `examples/gem5_se.py` and on
 `examples/tpu/gem5/script_systolic.py`; for the widths, a description of
-`tpu_trace: 1`, `vpu_spad_size_kb_per_lane: 512` and the key. The count is
-`MISC.instructions` of `m5out/stats.txt`; its capacity is the model's C table
-entry ([Statistics](#statistics-each-components-counters)).
+`cp_trace: 1`, `vpu_spad_size_kb_per_lane: 512` and the key. The count is
+`MISC.instructions` of `m5out/stats.txt`; its capacity is the model's descriptor
+entry ([Statistics](#statistics-each-units-counters)).
 </details>
 
 ### What the Misc instructions compute
@@ -354,11 +323,11 @@ leaves `insns()`, one cycle after its issue.
 [mvin.S](#running-the-examples-on-this-page), one `mvin`, with no machine
 description:
 `spike --extlib=build/libtpu.so --isa=rv64gcv_zfh_xcoprocessor --varch=vlen:256,elen:64 pk mvin`
-(exit 1), and on gem5 with a description of `tpu_trace: 1` only (exit 1):
+(exit 1), and on gem5 with a description of `cp_trace: 1` only (exit 1):
 
 ```
-[tpu] issue mvin: the first
-[tpu] commit mvin: 1 cycles after its issue
+[cp] issue mvin: the first
+[cp] commit mvin: 1 cycles after its issue
 tpu: mvin: the machine description has no vpu_spad_size_kb_per_lane
 ```
 </details>
@@ -466,12 +435,12 @@ and follows one stage behind. Each row carries its own `sums`, so rows never mix
 `tests/tpu/systolic.yml` (4 lanes, queues of 8):
 
 ```
-[tpu] issue systolic weight push: the first, input queue 0, output queue 0
-[tpu] commit systolic weight push: 1 cycles after its issue
-[tpu] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
-[tpu] commit systolic input push: 1 cycles after its issue
-[tpu] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
-[tpu] commit systolic pop: 12 cycles after its issue
+[cp] issue systolic weight push: the first, input queue 0, output queue 0
+[cp] commit systolic weight push: 1 cycles after its issue
+[cp] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
+[cp] commit systolic input push: 1 cycles after its issue
+[cp] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
+[cp] commit systolic pop: 12 cycles after its issue
 ```
 
 ```
@@ -500,7 +469,7 @@ row 3                                       s0    s1    s2    s3    s4    s5    
 - A weight push moves no row through the stages. gem5's `SYSTOLIC.rows`
   counts rows entering the array: 20 for the whole `systolic_full.S` (its 4 +
   16 input rows), none for its four weight pushes
-  ([Statistics](#statistics-each-components-counters)).
+  ([Statistics](#statistics-each-units-counters)).
 
 <details><summary>Reproduce</summary>
 
@@ -519,12 +488,12 @@ two cycles, the waiting push `1 in flight` and the next one accepted behind it
 (`insns()` holds 2):
 
 ```
-[tpu] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
-[tpu] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
+[cp] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
+[cp] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
   ... input queue 3, 4, 5, 6, 7, one a cycle ...
-[tpu] issue systolic input push: 1 cycles after the last issue, 1 in flight, input queue 6, output queue 0
-[tpu] issue systolic input push: 2 cycles after the last issue, 1 in flight, input queue 6, output queue 1
-[tpu] issue systolic input push: 2 cycles after the last issue, 1 in flight, input queue 6, output queue 3
+[cp] issue systolic input push: 1 cycles after the last issue, 1 in flight, input queue 6, output queue 0
+[cp] issue systolic input push: 2 cycles after the last issue, 1 in flight, input queue 6, output queue 1
+[cp] issue systolic input push: 2 cycles after the last issue, 1 in flight, input queue 6, output queue 3
 ```
 
 The end of `systolic_full.S` pushes 16 rows and pops none until the output
@@ -535,11 +504,11 @@ push issued in that cycle sees the queue at 4, and the array moves again in
 the cycle after:
 
 ```
-[tpu] issue systolic weight push: 366 cycles after the last issue, 0 in flight, input queue 1, output queue 8
-[tpu] issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8
-[tpu] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8
-[tpu] commit systolic pop: 1 cycles after its issue
-[tpu] issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 4
+[cp] issue systolic weight push: 366 cycles after the last issue, 0 in flight, input queue 1, output queue 8
+[cp] issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8
+[cp] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8
+[cp] commit systolic pop: 1 cycles after its issue
+[cp] issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 4
 ```
 
 <details><summary>Reproduce</summary>
@@ -562,15 +531,14 @@ Two mistakes a program can make, and what happens:
   the next pop takes it first. Pushing 4 and popping 2, over and over, fills
   the output queue; the array stops, and a push then waits at the head for
   good. On gem5 the run reaches its tick limit; on Spike, which runs each
-  instruction to its end, the engine ends it:
-  `vcix_cp: systolic input push waits, and nothing in its unit moves any more: on Spike, which runs each instruction to its end before the next, it never ends`
-  ([vcix_cp.hpp:408-419](../../include/vcix_cp.hpp#L408-L419)).
+  instruction to its end, the model ends it:
+  `cp: systolic input push waits, and nothing in its unit moves any more: on Spike, which runs each instruction to its end before the next, it never ends`
+  (`cp::Model::until`, [src/cp.cc](../../src/cp.cc)).
 
 <details><summary>Reproduce</summary>
 
 The Spike message is the `pop` case of `tests/tpu/functional/refused.c`
-(`tests/tpu/functional/run.sh`). The stuck push is shown in
-[examples/rtl: the limits](../rtl/README.md#the-limits).
+(`tests/tpu/functional/run.sh`).
 </details>
 
 ### Which weights a row meets
@@ -582,8 +550,8 @@ register when it is pushed ([systolic.hpp:220-225](systolic.hpp#L220-L225),
 `row.weights`, [203](systolic.hpp#L203)). A later weight push travels down
 the array behind the rows already in it.
 
-With `tpu_systolic_command_queue: N` the unit is `examples/rtl/systolic/systolic.sv`
-behind its wrapper: an instruction is accepted only while none is pending and
+With `tpu_systolic_command_queue: N` the unit has a command queue: an
+instruction is accepted only while none is pending and
 a command slot is free (`valid`, [systolic.hpp:90-92](systolic.hpp#L90-L92)),
 enters an in-order queue of N the cycle after (`enter`,
 [153-157](systolic.hpp#L153-L157)), and the head of that queue works one
@@ -626,7 +594,7 @@ tpu: machine description: tpu_systolic_command_queue: '0' is no queue: what move
 `show carry` ([show.c](#running-the-examples-on-this-page)) on Spike, with
 `tests/tpu/functional/machine.yml`, and with that file plus
 `tpu_systolic_command_queue: 4`. The stop: `examples/gem5_se.py` running
-`tests/tpu/sfu.S` with a description of `tpu_trace: 1` and
+`tests/tpu/sfu.S` with a description of `cp_trace: 1` and
 `tpu_systolic_in_rows_per_cycle: 1` (gem5 exit 1).
 </details>
 
@@ -675,7 +643,7 @@ which:
 ```
 
 Every instruction is carried out whole at the head of `insns()`, one a cycle
-(`carry_out`, [msa.hpp:88-112](msa.hpp#L88-L112)):
+(`start`, [msa.hpp:88-112](msa.hpp#L88-L112)):
 
 - A weight push writes the matrix as it is carried out; no row enters the
   stages ([msa.hpp:106-109](msa.hpp#L106-L109)). A weight push of another
@@ -696,12 +664,12 @@ nothing; the pop, issued the cycle after the input push, waits at the head and
 takes its 4 rows 12 cycles later, as the systolic array's pop does:
 
 ```
-[tpu] issue msa push: the first, input queue 0, output queue 0
-[tpu] commit msa push: 1 cycles after its issue
-[tpu] issue msa push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
-[tpu] commit msa push: 1 cycles after its issue
-[tpu] issue msa pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
-[tpu] commit msa pop: 12 cycles after its issue
+[cp] issue msa push: the first, input queue 0, output queue 0
+[cp] commit msa push: 1 cycles after its issue
+[cp] issue msa push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
+[cp] commit msa push: 1 cycles after its issue
+[cp] issue msa pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
+[cp] commit msa pop: 12 cycles after its issue
 ```
 
 Refused, a `fault` at the head (`refusal`, [msa.hpp:76-84](msa.hpp#L76-L84);
@@ -772,12 +740,12 @@ How long the stages are on hardware is not known to this model: the 10 of
 accepted behind the pop:
 
 ```
-[tpu] issue xlu_push: the first, input queue 0, output queue 0
-[tpu] commit xlu_push: 1 cycles after its issue
-[tpu] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
-[tpu] issue xlu_push: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 0
-[tpu] commit xlu_pop: 8 cycles after its issue
-[tpu] commit xlu_push: 7 cycles after its issue
+[cp] issue xlu_push: the first, input queue 0, output queue 0
+[cp] commit xlu_push: 1 cycles after its issue
+[cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
+[cp] issue xlu_push: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 0
+[cp] commit xlu_pop: 8 cycles after its issue
+[cp] commit xlu_push: 7 cycles after its issue
 ```
 
 ```
@@ -807,10 +775,10 @@ and commits 8 cycles after its issue, as above):
   the push's cycle, and both start at the head in the next:
 
 ```
-[tpu] issue xlu_push_reduce: the first, input queue 0, output queue 0
-[tpu] issue xlu_pop: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
-[tpu] commit xlu_push_reduce: 1 cycles after its issue
-[tpu] commit xlu_pop: 9 cycles after its issue
+[cp] issue xlu_push_reduce: the first, input queue 0, output queue 0
+[cp] issue xlu_pop: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] commit xlu_push_reduce: 1 cycles after its issue
+[cp] commit xlu_pop: 9 cycles after its issue
 ```
 
 Then `xlu.S` pushes eight more of 2 with no pop. The first waited behind the
@@ -820,14 +788,14 @@ input queue fills by one a cycle (2 in, 1 out), and the buffer (the trace's
 and waits a cycle at the head:
 
 ```
-[tpu] issue xlu_push: 8 cycles after the last issue, 0 in flight, input queue 1, output queue 0
-[tpu] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
-[tpu] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 3, output queue 0
-[tpu] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 1
-[tpu] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 5, output queue 2
-[tpu] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 6, output queue 3
-[tpu] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 7, output queue 4
-[tpu] commit xlu_push: 2 cycles after its issue
+[cp] issue xlu_push: 8 cycles after the last issue, 0 in flight, input queue 1, output queue 0
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 3, output queue 0
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 1
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 5, output queue 2
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 6, output queue 3
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 7, output queue 4
+[cp] commit xlu_push: 2 cycles after its issue
 ```
 
 The buffer holds the whole tile, 16 elements, and the line never stops. A
@@ -835,12 +803,12 @@ push more adds 2 more. The first pop takes all 18 and 2 of the slots; the
 second pop, accepted behind it, takes 2 more in the same cycle:
 
 ```
-[tpu] issue xlu_push: 353 cycles after the last issue, 0 in flight, input queue 0, output queue 16
-[tpu] commit xlu_push: 1 cycles after its issue
-[tpu] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 16
-[tpu] issue xlu_pop: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 16
-[tpu] commit xlu_pop: 8 cycles after its issue
-[tpu] commit xlu_pop: 7 cycles after its issue
+[cp] issue xlu_push: 353 cycles after the last issue, 0 in flight, input queue 0, output queue 16
+[cp] commit xlu_push: 1 cycles after its issue
+[cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 16
+[cp] issue xlu_pop: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 16
+[cp] commit xlu_pop: 8 cycles after its issue
+[cp] commit xlu_pop: 7 cycles after its issue
 ```
 
 <details><summary>Reproduce</summary>
@@ -942,10 +910,10 @@ xlu_push_reduce field 2 (min)            field 3 (argmax)     field 4 (argmin)
   a NaN in any lane is the column's answer, and -0 is below +0. For argmax and
   argmin a NaN's lane wins over any number ([xlu.hpp:331-337](xlu.hpp#L331-L337)).
 - A tile is one kind and one width. A move pushed into a fold, or a fold of
-  another kind or width, is a `fault` at the head (`fits`,
+  another kind or width, is a `fault` at the head (`check_fit`,
   [xlu.hpp:177-186](xlu.hpp#L177-L186)):
   `tpu: xlu push: a tile of one kind takes a push of another (fold 2, or another width)`.
-- A fold the hardware has no form of is a `fault` too (`fields`,
+- A fold the hardware has no form of is a `fault` too (`check_fields`,
   [xlu.hpp:166-175](xlu.hpp#L166-L175)): a field above 4, or a bf16 sum,
   argmax or argmin. For a bf16 sum:
   `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16`.
@@ -982,18 +950,17 @@ sized to it, [xlu.hpp:105](xlu.hpp#L105)). So:
 
 `show xlu-65535` ([show.c](#running-the-examples-on-this-page)) on Spike, exit 1.
 `examples/gem5_se.py` running `tests/tpu/sfu.S` with a description of
-`tpu_trace: 1` and `vpu_num_lanes: 65536`, exit 1.
+`cp_trace: 1` and `vpu_num_lanes: 65536`, exit 1.
 </details>
 
 ## When the model ends a run
 
 An instruction the model cannot carry out has no trap to take. The unit
-`fault`s it at the head of `insns()` with a reason and an exit code
-([vcix_cp.hpp:183-185](../../include/vcix_cp.hpp#L183-L185),
-[469-472](../../include/vcix_cp.hpp#L469-L472)): Spike prints the reason on
+`fail`s it at the head of `insns()` with a reason and an exit code
+(`cp::Unit::fail` and `cp::Model::execute`, [src/cp.cc](../../src/cp.cc)): Spike prints the reason on
 standard error and exits as the instruction's execute returns; gem5 prints it
 and exits when the instruction commits
-([vcix_cp.hpp:421-428](../../include/vcix_cp.hpp#L421-L428)), so a squashed
+(`cp::Model::commit`), so a squashed
 one never does. Only the DMA's checks of what it reads (the descriptor, an
 index, an address) call `fail` ([values.hpp:18-26](values.hpp#L18-L26))
 directly and are Spike's alone: gem5 sees no values.
@@ -1002,7 +969,7 @@ directly and are Spike's alone: gem5 sees no values.
 exit code and the text:
 
 ```
-exit 1    tpu: vexp: an element of 64 bits is not supported
+exit 1    tpu: sfu_push: an element of 64 bits is not supported
 exit 1    tpu: systolic pop: 1 elements asked, 0 computed
 exit 1    tpu: systolic input push: no weight was pushed before it
 exit 1    tpu: systolic: format 3 names no element of 8 bits
@@ -1022,8 +989,8 @@ pushed, ends with `tpu: sfu_pop: lane 0 has no pushed result left` (exit 1).
 The sections above show the other four: `msa push` with no column left, the
 XLU's mixed kinds and its 65535 elements, and a transfer with no scratchpad.
 
-Other reasons in the code: `sfu_push` or `sfu_pop` on elements of other than 32
-bits ([sfu.hpp:95-98](sfu.hpp#L95-L98), [149](sfu.hpp#L149)); an
+Other reasons in the code: `sfu_push` or `sfu_pop` on
+elements of other than 32 bits ([sfu.hpp](sfu.hpp)); an
 `xlu_push_reduce` fold above 4 ([xlu.hpp:170-171](xlu.hpp#L170-L171)); an
 `xlu_set_pattern` of other than 32 bits ([xlu.hpp:168](xlu.hpp#L168)); a
 descriptor that splits axis 4 or more, has an element size or a lane stride of
@@ -1044,8 +1011,7 @@ Each key, its default, and what it changes. The sections above show most of
 them at work.
 
 Sfu
-- `tpu_sfu_latency_cycles` (10): the EUP's stages, a special function's and a
-  push's latency; at least 1. 0 stops gem5 with
+- `tpu_sfu_latency_cycles` (10): the EUP's stages, a push's latency; at least 1. 0 stops gem5 with
   `tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1`.
 - `tpu_sfu_queue_registers` (16): registers the EUP's input queue and output
   queue each hold. A push of a larger group puts in what fits and waits at the
@@ -1064,8 +1030,7 @@ Systolic and Msa
 - `tpu_systolic_queue_entries` (256): the input queue and the output queue of
   each array; at least 1.
 - `tpu_systolic_command_queue` (0): 0, the head of `insns()` moves the whole
-  instruction. N, a command queue of N worked one command a cycle, as
-  `examples/rtl/systolic/systolic.sv`.
+  instruction. N, a command queue of N worked one command a cycle.
 - `tpu_systolic_in_rows_per_cycle` (no limit): rows a cycle of a push at the
   command queue's head; needs the queue.
 - `tpu_systolic_pop_rows_per_cycle` (`tpu_systolic_queue_entries`): rows a
@@ -1086,20 +1051,20 @@ Xlu
   a cycle at the head; at least 1.
 
 All
-- `tpu_trace` (0): not 0, a line at every issue and every commit.
+- `cp_trace` (0): not 0, a line at every issue and every commit.
 
-Each unit reads its keys in `configure`: [sfu.hpp:49](sfu.hpp#L49),
+Each unit reads its keys in `configure`: [sfu.hpp:65](sfu.hpp#L65),
 [misc.hpp:47](misc.hpp#L47), [systolic.hpp:63](systolic.hpp#L63),
 [msa.hpp:36](msa.hpp#L36), [xlu.hpp:82](xlu.hpp#L82),
-[dma.hpp:24](dma.hpp#L24), [machine.hpp:40](machine.hpp#L40). A refused value
-is a `cp::ConfigError`, which stops the run before anything is issued.
+[dma.hpp:24](dma.hpp#L24). A refused value
+is a `cp::ParamError`, which stops the run before anything is issued.
 
-## Statistics: each component's counters
+## Statistics: each unit's counters
 
-A component's statistics are its `cp::Counter`s; gem5 prints each as
-`vcix.<COMPONENT>.<name>`, then each encoding's commits as `committed.<name>`
-([vcix_cp_base.hpp:249-277](../../include/vcix_cp_base.hpp#L249-L277)). Its
-ports, `insns()`, queues and pipelines are behavior and no statistic. A counter
+A unit's statistics are its `cp::Counter`s; gem5 prints each as
+`cp.<UNIT>.<name>`, then each encoding's commits as `committed.<name>`
+(`cp::Model::counters`, [src/cp.cc](../../src/cp.cc)). Its
+widths, `insns()`, queues and pipelines are behavior and no statistic. A counter
 of a capacity is a unit TOGSim times; the others are plain counts.
 
 ```
@@ -1118,41 +1083,40 @@ From the `systolic_full.S` run above (gem5 prefixes each line with
 `system.cpu.executeFuncUnits.funcUnits8.`):
 
 ```
-vcix.SYSTOLIC.rows                       20
-vcix.committed.systolic_input_push       5
-vcix.committed.systolic_weight_push      4
-vcix.committed.systolic_pop              2
+cp.SYSTOLIC.rows                       20
+cp.committed.systolic_input_push       5
+cp.committed.systolic_weight_push      4
+cp.committed.systolic_pop              2
 ```
 
 The `sfu.S` run gives `SFU.instructions 11`; the `msa.S` run `MSA.rows 4`,
 `MSA.rows_in_flight 28` (4 rows, 7 cycles each).
 
-## Reading tpu_trace
+## Reading cp_trace
 
-With `tpu_trace: 1` the model prints a line at every issue and every commit
-([machine.hpp:68-87](machine.hpp#L68-L87)):
+With `cp_trace: 1` the model prints a line at every issue and every commit
+(`cp::Model::trace_issue` and `trace_commit`, [src/cp.cc](../../src/cp.cc)):
 
 ```
-[tpu] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
+[cp] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
             └────┬─────┘  └─────────────┬──────────────┘  └────┬────┘  └─────────────┬─────────────┘
           the encoding's    cycles since the previous     issued and       the unit's queues as
                name            issue, of any unit        not committed  this instruction is accepted
-[tpu] commit systolic pop: 12 cycles after its issue
+[cp] commit systolic pop: 12 cycles after its issue
 ```
 
 - The queues are counted as the instruction is accepted into `insns()`: every
   row they hold after that cycle's tick. The instruction's own rows are never
   among them (it is worked a cycle later at the earliest); the rows of the
   instruction before it, worked in that same cycle, are.
-- Which units add the queue fields (`trace_queues`, of a `tpu::Component`,
-  [machine.hpp:27-32](machine.hpp#L27-L32), [74](machine.hpp#L74)): `Systolic`
+- Which units add the queue fields (`trace_queues`, of a `cp::Unit`,
+  [cp/unit.hpp](../../include/cp/unit.hpp)): `Systolic`
   and `Msa`, their input and output queue ([systolic.hpp:124-126](systolic.hpp#L124-L126),
   [msa.hpp:63-65](msa.hpp#L63-L65)); `Xlu`, its input queue and its buffer as
-  "output queue" ([xlu.hpp:143-145](xlu.hpp#L143-L145)); `Sfu` only for
-  `sfu_push` and `sfu_pop`, the EUP's two queues ([sfu.hpp:83-87](sfu.hpp#L83-L87)).
-  `Misc` is a plain `cp::Component` and adds nothing.
+  "output queue" ([xlu.hpp:143-145](xlu.hpp#L143-L145)); `Sfu`, the EUP's two queues ([sfu.hpp:100-103](sfu.hpp#L100-L103)).
+  `Misc` does not override it and adds nothing.
 - The lines do not change what the model answers, and Spike prints none: its
-  execute runs the engine's base methods ([vcix_cp.hpp:337-348](../../include/vcix_cp.hpp#L337-L348)).
+  execute runs the model's `execute` (`cp::Model::execute`, [src/cp.cc](../../src/cp.cc)).
   `tests/tpu/run.sh` checks the timing of all five units with them.
 
 ## Where the values come from
@@ -1168,8 +1132,8 @@ Where the model differs from that Spike:
 
 - No `SPIKE_DEBUG` or `SPIKE_XLU_DEBUG` prints, and no list of all-zero tiles
   under `SPIKE_DUMP_SPARSE_TILE`.
-- A special function on halves, and an `msa pop` to halves or 8-bit floats,
-  round to nearest even whatever `frm` holds. A systolic pop reads `frm`.
+- An `msa pop` to halves or 8-bit floats rounds to nearest even whatever `frm`
+  holds. A systolic pop reads `frm`. `sfu_push` and `sfu_pop` compute singles only.
 
 `tests/tpu/functional/run.sh` checks the values on Spike:
 
@@ -1177,12 +1141,13 @@ Where the model differs from that Spike:
   systolic array, `vlane_idx`, the 24 cross-lane operations, the
   multi-precision array, and 300 DMA descriptors. The same descriptors under
   `dma_index_key` and a `--base-path` move the same data and write no file.
-- Within 4 ulps of what it printed (`special.from-old-spike.xz`): the seven
-  special functions on every half, 4096 singles a lane, and 1024 doubles a lane
-  for `vlog` and `vatan`.
+- Within 4 ulps of what it printed (`special.from-old-spike.xz`): six of the
+  EUP's functions (erf, tanh, sin, cos, log, atan) on 4096 singles a lane;
+  `2^x`, `log2` and `1/x` within 4 ulps of the same inputs' values in double
+  precision.
 - Against a formula: the EUP (exact), bfloat16 systolic inputs, pack, unpack,
   and the XLU fold.
-- The 12 refusals [above](#when-the-model-ends-a-run).
+- The 13 refusals [above](#when-the-model-ends-a-run).
 
 Given that Spike as a fourth argument, `run.sh` also runs it and compares the
 outputs byte by byte.
@@ -1352,8 +1317,8 @@ columns are copies of `examples/tpu/gem5` with the last two, or the last one,
 `setup/versions.env`.
 </details>
 
-`tests/tpu/run.sh` also runs `sfu.S` on this machine: the reader of a special
-function's result issues 11 cycles after it, as on `examples/gem5_se.py`.
+`tests/tpu/run.sh` also runs `sfu.S` on this machine: the reader of a pop's
+result issues 12 cycles after the pop, as on `examples/gem5_se.py`.
 
 ## Running the examples on this page
 
@@ -1367,8 +1332,8 @@ A program of `tests/tpu` on gem5, as the traces on this page were made
 ```
 source scripts/sim.sh build
 rv_program tests/tpu/systolic_full.S systolic_full
-gem5_run m5out build/libtpu.so tests/tpu/systolic.yml systolic_full --max-ticks 100000000 | grep '^\[tpu\]'
-grep 'vcix\.' m5out/stats.txt                      # the statistics
+gem5_run m5out build/libtpu.so tests/tpu/systolic.yml systolic_full --max-ticks 100000000 | grep '^\[cp\]'
+grep '\.cp\.' m5out/stats.txt                      # the statistics
 ```
 
 The examples not in `tests/tpu` use three small programs, below. Build them as
@@ -1385,7 +1350,7 @@ spike --extlib=build/libtpu.so --isa=rv64gcv_zfh_xcoprocessor \
 
 rv_program eup.S eup
 riscv64-unknown-elf-objdump -d eup | awk '/<main>:/,/ret/' | grep sf.vc     # the sfu_push and sfu_pop words
-gem5_run m5out build/libtpu.so tests/tpu/trace.yml eup --max-ticks 100000000 | grep '^\[tpu\]'
+gem5_run m5out build/libtpu.so tests/tpu/trace.yml eup --max-ticks 100000000 | grep '^\[cp\]'
 ```
 
 <details><summary>eup.S</summary>

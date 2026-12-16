@@ -3,29 +3,36 @@
     .option norvc
     .section pytorchsim_compute_kernel, "ax"
 
-# vd = f(vs2): sf.vc.v.iv \p, vd, vs2, \simm on a group of eight registers.
-.macro special name, sew, p, simm
+# vd = f(vs2): a push of a group of eight registers into the EUP, f the field, and its pop.
+.macro eup_run name, field
+    .globl \name
+\name:
+    vsetvli t0, a2, e32, m8, ta, ma
+    vle32.v v8, (a0)
+    sf.vc.vv 0x3, \field, v8, v8
+    sf.vc.v.x 0x3, 0x0, v16, zero
+    vse32.v v16, (a1)
+    mv      a0, t0
+    ret
+.endm
+.irp field, 0, 1, 2, 3, 4, 5, 6, 7, 8
+    eup_run k_eup_run_\field\()_32, \field
+.endr
+
+# A push of 16-bit and of 64-bit elements, which the unit does not compute.
+.macro eup_push_wide name, sew
     .globl \name
 \name:
     vsetvli t0, a2, e\sew, m8, ta, ma
     vle\sew\().v v8, (a0)
-    vle\sew\().v v16, (a1)
-    sf.vc.v.iv \p, v16, v8, \simm
-    vse\sew\().v v16, (a1)
+    sf.vc.vv 0x3, 0x0, v8, v8
     mv      a0, t0
     ret
 .endm
-.irp sew, 16, 32, 64
-    special k_verf_\sew, \sew, 0x0, 0
-    special k_vtanh_\sew, \sew, 0x1, 0
-    special k_vsin_\sew, \sew, 0x2, 0
-    special k_vcos_\sew, \sew, 0x2, 1
-    special k_vlog_\sew, \sew, 0x2, 2
-    special k_vatan_\sew, \sew, 0x2, 3
-    special k_vexp_\sew, \sew, 0x3, 0
-.endr
+    eup_push_wide k_eup_push_16, 16
+    eup_push_wide k_eup_push_64, 64
 
-# The EUP: a push of f(x) of the source, f the field (0 2^x, 1 erf, 2 tanh, 3 sin, 4 cos, 5 log, 6 atan), and a pop
+# The EUP: a push of f(x) of the source, f the field (0 2^x, 1 erf, 2 tanh, 3 sin, 4 cos, 5 log, 6 atan, 7 log2, 8 rcp), and a pop
 # of the oldest pushed group into the destination.
 .macro eup_push name, field
     .globl \name
@@ -36,7 +43,7 @@
     mv      a0, t0
     ret
 .endm
-.irp field, 1, 2, 3, 4, 5, 6, 7
+.irp field, 1, 2, 3, 4, 5, 6, 7, 8, 9
     eup_push k_eup_push_\field\()_32, \field
 .endr
     .globl k_vlmax_32

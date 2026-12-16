@@ -4,12 +4,12 @@
 #include <deque>
 #include <set>
 
-#include "vcix_cp_base.hpp"
+#include "plain_model.hpp"
 
 namespace {
 
 using namespace cp;
-using Insn = vcix_insn;
+using Insn = cp_insn;
 
 constexpr size_t DEPTH = 2;
 constexpr Cycle TICKS = 10;
@@ -24,12 +24,12 @@ Form form(const Insn &insn) {
   return (insn.bits >> 26) == 2 ? WAIT : COMMAND;
 }
 
-class Timing : public Model {
+class Timing : public cp_test::PlainModel {
  public:
   const char *name() const override { return "timing"; }
-  std::vector<Encoding> owns() const override { return {{0x5B, 0x7F, "custom-2"}}; }
+  std::vector<Encoding> encodings() const override { return {{0x5B, 0x7F, "custom-2"}}; }
 
-  void execute(const Host &, const Insn &) override {}
+  void execute(const ExecContext &, const Insn &) override {}
   bool can_accept(const Insn &insn, Cycle) const override {
     const Form f = form(insn);
     return f == WAIT ? queue_.empty() : f != COMMAND || queue_.size() < DEPTH;
@@ -85,4 +85,4 @@ class Timing : public Model {
 
 }  // namespace
 
-VCIX_CP_REGISTER(Timing)
+CP_REGISTER_MODEL(Timing)

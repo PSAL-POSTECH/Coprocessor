@@ -201,10 +201,10 @@ with `fatal` when:
 
 - a unit takes `Coprocessor` instructions but names no `coprocessorModel`
   (`execute.cc:147`);
-- the library hands over no table, or a table of another ABI version;
-- the table leaves `create`, `destroy`, `can_accept`, `issue`, `squash` or
+- the library hands over no descriptor, or a descriptor of another ABI version;
+- the descriptor leaves `create`, `destroy`, `can_accept`, `issue`, `squash` or
   `commit` NULL (`tick`, `ready`, `reset` and `num_stats` may be NULL);
-- the table has `num_stats` but leaves `stat` or `read_stats` NULL;
+- the descriptor has `num_stats` but leaves `stat` or `read_stats` NULL;
 - the model refuses the machine description. The message names the model and
   its reason.
 
@@ -212,8 +212,8 @@ Two of them, from runs of `tests/contract/unowned.S` (a refused description
 reads as in [the root README](../../README.md#the-machine-description)):
 
 ```
-src/cpu/minor/coprocessor_model.cc:137: fatal: fatal condition !model occurred: .../libnull_table.so: coprocessor_model() returned no table
-src/cpu/minor/coprocessor_model.cc:138: fatal: fatal condition model->abi_version != COPROCESSOR_ABI_VERSION occurred: .../libother_abi.so has ABI 14, gem5 has 13
+src/cpu/minor/coprocessor_model.cc:137: fatal: fatal condition !descriptor occurred: .../libnull_descriptor.so: cp_get_descriptor() returned no descriptor
+src/cpu/minor/coprocessor_model.cc:138: fatal: fatal condition model->abi_version != CP_ABI_VERSION occurred: .../libother_abi.so has ABI 15, gem5 has 14
 ```
 
 A description whose top level is not a mapping stops in the config script:
@@ -222,8 +222,8 @@ A description whose top level is not a mapping stops in the config script:
 gem5_se.py: notmap.yml: the top level of a machine description is a mapping
 ```
 
-For gem5, `tests/contract/run.sh` asserts the no-table, the malformed-number
-and the not-a-mapping cases ("machine description", "model table and
+For gem5, `tests/contract/run.sh` asserts the no-descriptor, the malformed-number
+and the not-a-mapping cases ("machine description", "model descriptor and
 instances"). The other-ABI line is from the run below.
 
 **Symbols.** gem5 opens a model with `dlopen(RTLD_NOW | RTLD_LOCAL)`
@@ -245,7 +245,7 @@ rv_program tests/contract/unowned.S build/unowned
 rv_program tests/contract/pair.S build/pair
 printf 'latency: 10\ndepth: 1\n' > build/one.yml
 gem5_run build/m5-units build/libreports.so build/one.yml build/pair --units 2
-gem5_run build/m5-null build/libnull_table.so "" build/unowned
+gem5_run build/m5-null build/libnull_descriptor.so "" build/unowned
 gem5_run build/m5-abi  build/libother_abi.so  "" build/unowned
 printf -- '- plain: 8\n' > build/notmap.yml
 gem5_run build/m5-notmap build/libreports.so build/notmap.yml build/unowned
@@ -387,7 +387,7 @@ and commits since again, is in the
 
 ## 6. Result not known at issue
 
-When `issue` returns `VCIX_LATENCY_UNKNOWN`:
+When `issue` returns `CP_LATENCY_UNKNOWN`:
 
 - gem5 marks the instruction's destination registers in the scoreboard as it
   marks a load's, so no reader is issued (`execute.cc:834-857`).
@@ -398,7 +398,7 @@ When `issue` returns `VCIX_LATENCY_UNKNOWN`:
   in-order queue (`execute.cc:1575-1578`).
 - One squashed before it was ready has its registers freed when it leaves the
   queue (`execute.cc:1679`).
-- A table without `ready` whose `issue` returns that value is fatal.
+- A descriptor without `ready` whose `issue` returns that value is fatal.
 - While one waits, Execute stays awake, whether or not its model has `tick`.
 
 One that has waited `vcixReadyWarnCycles` cycles is warned about, once
@@ -409,7 +409,7 @@ in the cycle `ready` turns true, a waiting pop squashed), are in
 ## 7. Tick
 
 `Execute::evaluate` begins by calling `tick` with the current cycle on every
-unit's model whose table has one (`execute.cc:1735`). That is before the
+unit's model whose descriptor has one (`execute.cc:1735`). That is before the
 cycle's commit and issue. It ends by keeping the pipeline awake
 (`execute.cc:1908-1909`). So no cycle the CPU runs passes without a tick, even
 when the core has nothing else to do. A drain does not wait for a model: it
@@ -418,14 +418,14 @@ waits only for the LSQ, Execute's input buffer and the in-order queue (`Execute:
 
 ## 8. Statistics
 
-A table with `num_stats` gives its unit gem5 statistics. gem5 reads them with
+A descriptor with `num_stats` gives its unit gem5 statistics. gem5 reads them with
 `read_stats` at each dump and prints each entry `{group, name, capacity}` as
-one scalar, `vcix.<group>.<name>`: a model's counters, and
-`vcix.committed.<encoding>` for each encoding. Its description is the name, and
+one scalar, `cp.<group>.<name>`: a model's counters, and
+`cp.committed.<encoding>` for each encoding. Its description is the name, and
 ", at most <capacity> a cycle" when the capacity is not 0; nothing reads it.
 The group hangs under the functional unit, so the full name starts with the
-FU's path. A model built on the cp engine lists its components' `cp::Counter`s;
-its ports, queues and pipelines are no statistics (the root README's
+FU's path. A model built on cp::Model lists its units' `cp::Counter`s;
+its widths, queues and pipelines are no statistics (the root README's
 [Statistics](../../README.md#statistics)).
 
 `tests/stats/markers.S` on the `tpu` model (4x4 array, `tests/tpu/systolic.yml`)
@@ -434,11 +434,11 @@ lines:
 
 ```
 system.cpu.numCycles                                                           137
-system.cpu.executeFuncUnits.funcUnits8.vcix.SYSTOLIC.rows                       12   # rows, at most 1 a cycle
-system.cpu.executeFuncUnits.funcUnits8.vcix.SYSTOLIC.rows_in_flight             84   # rows_in_flight
-system.cpu.executeFuncUnits.funcUnits8.vcix.committed.systolic_input_push        3
-system.cpu.executeFuncUnits.funcUnits8.vcix.committed.systolic_weight_push       0
-system.cpu.executeFuncUnits.funcUnits8.vcix.committed.systolic_pop               3
+system.cpu.executeFuncUnits.funcUnits8.cp.SYSTOLIC.rows                       12   # rows, at most 1 a cycle
+system.cpu.executeFuncUnits.funcUnits8.cp.SYSTOLIC.rows_in_flight             84   # rows_in_flight
+system.cpu.executeFuncUnits.funcUnits8.cp.committed.systolic_input_push        3
+system.cpu.executeFuncUnits.funcUnits8.cp.committed.systolic_weight_push       0
+system.cpu.executeFuncUnits.funcUnits8.cp.committed.systolic_pop               3
 ```
 
 (Columns aligned here. The comments are gem5's descriptions, without their

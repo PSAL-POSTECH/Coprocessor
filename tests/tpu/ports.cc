@@ -1,4 +1,4 @@
-// The tpu units' counters, read through the C table with no simulator: cases whose counts can be worked out by hand.
+// The tpu units' counters, read through the descriptor with no simulator: cases whose counts can be worked out by hand.
 // A 4 x 4 array (7 slots, queues of 8; input pushes after a weight push in cycle 0), a cross-lane unit of 3 slots, a
 // special-function unit of depth 4, misc 2 wide with a scratchpad. Usage: tpu_ports libtpu.so
 #include <dlfcn.h>
@@ -18,11 +18,11 @@
 
 namespace {
 
-constexpr uint32_t INPUT_PUSH = 0x2200305B, WEIGHT_PUSH = 0x2600305B, POP = 0x0800305B, VEXP = 0x2C00305B;
+constexpr uint32_t INPUT_PUSH = 0x2200305B, WEIGHT_PUSH = 0x2600305B, POP = 0x0800305B, SFU_PUSH = 0x2E00005B, SFU_POP = 0x0C00405B;
 constexpr uint32_t XLU_PUSH = 0x2E00305B, XLU_POP = 0x0400305B, MSA_PUSH = 0x2A00305B, MSA_WEIGHT = 0x2A08305B, MSA_POP = 0x0C00305B;
 constexpr uint32_t MVIN = 0x0400302B, VLANE_IDX = 0x0000305B;
 
-const vcix_model *m;
+const cp_descriptor *m;
 int failed = 0;
 
 void check(bool ok, const std::string &what) {
@@ -37,7 +37,7 @@ void check(bool ok, const std::string &what) {
 class Run {
  public:
   Run() {
-    vcix_config config = {nullptr, [](void *, const char *key) -> const char * {
+    cp_params config = {nullptr, [](void *, const char *key) -> const char * {
                             static const std::map<std::string, std::string> machine = {
                                 {"vpu_num_lanes", "4"},          {"tpu_systolic_queue_entries", "8"},
                                 {"tpu_xlu_latency_cycles", "3"}, {"tpu_xlu_queue_entries", "8"},
@@ -63,7 +63,7 @@ class Run {
     }
   }
   bool issue(uint32_t bits, uint32_t vl) {
-    const vcix_insn insn = {bits, vl, 32, 0};
+    const cp_insn insn = {bits, vl, 32, 0};
     if (!m->can_accept(self_, &insn, now_)) return false;
     m->issue(self_, &insn, ++id_, now_);
     flight_.push_back({id_, insn});
@@ -94,19 +94,19 @@ class Run {
  private:
   size_t entry(const char *group, const char *name) const {
     for (size_t i = 0; i < m->num_stats(self_); i++) {
-      const vcix_stat *s = m->stat(self_, i);
+      const cp_stat *s = m->stat(self_, i);
       if (!strcmp(s->group, group) && !strcmp(s->name, name)) return i;
     }
     fprintf(stderr, "no statistic %s.%s\n", group, name);
     exit(1);
   }
   struct Flight {
-    vcix_id_t id;
-    vcix_insn insn;
+    cp_id_t id;
+    cp_insn insn;
   };
   void *self_;
-  vcix_cycle_t now_ = 0;
-  vcix_id_t id_ = 0;
+  cp_cycle_t now_ = 0;
+  cp_id_t id_ = 0;
   std::vector<Flight> flight_;
 };
 
@@ -116,7 +116,7 @@ std::string n(uint64_t v) { return std::to_string(v); }
 // then the commits.
 void list() {
   Run run;
-  const vcix_stat expected[] = {{"SFU", "instructions", 1}, {"MISC", "instructions", 2},  {"SYSTOLIC", "rows", 1},
+  const cp_stat expected[] = {{"SFU", "instructions", 1}, {"MISC", "instructions", 2},  {"SYSTOLIC", "rows", 1},
                                 {"SYSTOLIC", "rows_in_flight", 0}, {"XLU", "elements", 1},  {"XLU", "elements_in_flight", 0},
                                 {"MSA", "rows", 1},               {"MSA", "rows_in_flight", 0}};
   const size_t counters = sizeof expected / sizeof expected[0];
@@ -124,12 +124,12 @@ void list() {
   std::string differs;
   if (stats != counters + m->num_encodings) differs = n(stats) + " entries, not " + n(counters + m->num_encodings);
   for (size_t i = 0; differs.empty() && i < counters; i++) {
-    const vcix_stat *s = m->stat(run.self(), i);
+    const cp_stat *s = m->stat(run.self(), i);
     if (strcmp(s->group, expected[i].group) || strcmp(s->name, expected[i].name) || s->capacity != expected[i].capacity)
       differs = std::string("entry ") + n(i) + " is " + s->group + "." + s->name + " capacity " + n(s->capacity);
   }
   for (size_t e = 0; differs.empty() && e < m->num_encodings; e++) {
-    const vcix_stat *s = m->stat(run.self(), counters + e);
+    const cp_stat *s = m->stat(run.self(), counters + e);
     if (strcmp(s->group, "committed") || strcmp(s->name, m->encodings[e].name) || s->capacity)
       differs = std::string("commit entry ") + n(e) + " is " + s->group + "." + s->name;
   }
@@ -188,19 +188,21 @@ void continuous() {
             " rows short of capacity: the first row enters in cycle 3)");
 }
 
-// A vexp every cycle, each accepted, fills the special-function unit's entry from the cycle after the first: 999 of
-// 1000, the last issued in the last cycle; xlu holds each element 3 cycles.
+// A push every cycle for 16 cycles, each accepted (the EUP takes one a cycle, the queues hold them): 15 counted, the
+// last issued in the last cycle; after 40 more, all 16. xlu holds each element 3 cycles.
 void sfu_and_xlu() {
   Run run;
   bool all = true;
-  for (int c = 1; c <= 1000; c++) {
+  for (int c = 1; c <= 16; c++) {
     run.next();
-    all = run.issue(VEXP, 4) && all;
+    all = run.issue(SFU_PUSH, 4) && all;
   }
   const uint64_t counted = run.stat("SFU", "instructions");
-  check(all && counted == 999,
-        "a vexp each of 1000 cycles, all accepted: SFU.instructions " + n(counted) +
-            ", each in the cycle after its issue; the 1000th is issued in the last cycle: expected 999");
+  for (int c = 0; c < 40; c++) run.next();
+  const uint64_t later = run.stat("SFU", "instructions");
+  check(all && counted == 15 && later == 16,
+        "a push each of 16 cycles, all accepted: SFU.instructions " + n(counted) + ", then " + n(later) +
+            " 40 cycles on; the 16th is issued in the last cycle: expected 15, then 16");
 
   Run xlu;
   xlu.next();
@@ -248,8 +250,8 @@ void misc() {
             n(committed) + "; expected 5, 10, 2 (5), 10");
 }
 
-// A push squashed behind a vexp still in flight (so not yet committed, though its rows are in) leaves every count as
-// a run that never issued it.
+// A push squashed behind a pop still in flight (waiting for its row, so not yet committed) leaves every count as a run
+// that never issued it.
 void squashed() {
   Run with, without;
   for (Run *run : {&with, &without}) {
@@ -257,7 +259,9 @@ void squashed() {
     run->next();
     run->issue(INPUT_PUSH, 3);
     run->next();
-    run->issue(VEXP, 1);
+    run->issue(SFU_PUSH, 1);
+    run->next();
+    run->issue(SFU_POP, 1);
   }
   with.issue(INPUT_PUSH, 4);
   for (int c = 0; c < 3; c++) {
@@ -269,7 +273,7 @@ void squashed() {
     with.next();
     without.next();
   }
-  check(with.all() == without.all(), "a push squashed 3 cycles after its issue, behind a vexp, leaves every statistic as if never issued");
+  check(with.all() == without.all(), "a push squashed 3 cycles after its issue, behind a pop, leaves every statistic as if never issued");
 }
 
 // Cycles from now until the instruction is issued, 100 if it never is.
@@ -421,10 +425,10 @@ int main(int argc, char **argv) {
     return 2;
   }
   void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-  auto entry = lib ? reinterpret_cast<const vcix_model *(*)()>(dlsym(lib, "coprocessor_model")) : nullptr;
+  auto entry = lib ? reinterpret_cast<const cp_descriptor *(*)()>(dlsym(lib, "cp_get_descriptor")) : nullptr;
   m = entry ? entry() : nullptr;
-  if (!m || m->abi_version != COPROCESSOR_ABI_VERSION || !m->num_stats || !m->ready) {
-    fprintf(stderr, "%s: no table of ABI %u with statistics and ready\n", argv[1], COPROCESSOR_ABI_VERSION);
+  if (!m || m->abi_version != CP_ABI_VERSION || !m->num_stats || !m->ready) {
+    fprintf(stderr, "%s: no descriptor of ABI %u with statistics and ready\n", argv[1], CP_ABI_VERSION);
     return 1;
   }
   list();

@@ -1,6 +1,6 @@
 // The matrix unit of libtpuv3.so: an array of WIDTH x WIDTH, WIDTH the machine's lanes (LANES unless the build says),
-// an operand one register, a word of one single, two bfloat16 rows or four int8 rows, weights staged and latched, a
-// result popped whole, int8's as int32. Checked against a formula. Usage: mxu [what the model refuses]
+// an operand one register, a word of two bfloat16 rows or four int8 rows, weights staged and latched, a result
+// popped whole, int8's as int32. Checked against a formula. Usage: mxu [what the model refuses]
 #include "common.h"
 
 #ifndef WIDTH
@@ -22,7 +22,7 @@ static float value(void) {
   memcpy(&made, &bits, sizeof made);
   return made;
 }
-// A number of the format, every product of two exact: a bfloat16's for singles and bfloat16, an int8 for int8.
+// A number of the format, every product of two exact: a bfloat16's for bfloat16, an int8 for int8.
 static float number(unsigned format) { return format == INT8 ? (float)((int)random_below(256) - 128) : value(); }
 static uint32_t bits_of(float made) {
   uint32_t bits;
@@ -31,12 +31,11 @@ static uint32_t bits_of(float made) {
 }
 // `rows` rows of an operand, a column per lane, as the words of `format`, under the kernel with `field`.
 static void operand(kernel_with *kernel, float (*matrix)[WIDTH], unsigned rows, unsigned format, unsigned field) {
-  const unsigned long words = format == SINGLE ? rows : format == INT8 ? rows / 4 : rows / 2;
+  const unsigned long words = format == INT8 ? rows / 4 : rows / 2;
   for (unsigned lane = 0; lane < WIDTH; lane++)
     for (unsigned row = 0; row < rows; row++) {
       const uint32_t bits = bits_of(matrix[row][lane]);
-      if (format == SINGLE) *(uint32_t *)spad(lane, IN + 4 * row) = bits;
-      else if (format == INT8) *(int8_t *)spad(lane, IN + row) = (int8_t)matrix[row][lane];
+      if (format == INT8) *(int8_t *)spad(lane, IN + row) = (int8_t)matrix[row][lane];
       else *(uint16_t *)spad(lane, IN + 2 * row) = (uint16_t)(bits >> 16);
     }
   if (kernel(spad(0, IN), 0, words, format | field, 0) != words) puts("an operand did not take every word");
@@ -91,7 +90,13 @@ static unsigned check(float (*a)[WIDTH], unsigned from, unsigned rows, unsigned 
 static int refused(const char *which) {
   static float one[2][WIDTH];
   if (!strcmp(which, "prep")) {
+    k_mxu_prep_32(spad(0, IN), 0, 1, BF16, 0);
+  } else if (!strcmp(which, "singles-prep")) {
     k_mxu_prep_32(spad(0, IN), 0, 1, SINGLE, 0);
+  } else if (!strcmp(which, "singles-push")) {
+    k_mxu_push_32(spad(0, IN), 0, 1, SINGLE | PUSH1, 0);
+  } else if (!strcmp(which, "singles-matmul")) {
+    k_mxu_matmul_32(spad(0, IN), 0, 1, SINGLE | LATCH, 0);
   } else if (!strcmp(which, "push2")) {
     operand(k_mxu_push_32, one, 2, BF16, PUSH2);
   } else if (!strcmp(which, "pop-upper")) {
@@ -103,7 +108,7 @@ static int refused(const char *which) {
   return 0;
 }
 
-// In each format: a tile, which the first vmatmul latches; the next a slab at a time between vmatmuls that compute
+// In int8 and bfloat16: a tile, which the first vmatmul latches; the next a slab at a time between vmatmuls that compute
 // with the one before; a vmatmul that latches it, popped in two; a slab more, which moves the rows down. A slab and an
 // input are two rows, four of int8, a word's.
 int main(int argc, char **argv) {
@@ -111,7 +116,7 @@ int main(int argc, char **argv) {
   enum { M = 16 };
   static float a[M][WIDTH], b[2][WIDTH][WIDTH], slab[4][WIDTH];
   unsigned wrong = 0;
-  for (unsigned format = SINGLE; format <= BF16; format += format == INT8 ? 2 : 1) {
+  for (unsigned format = INT8; format <= BF16; format += BF16 - INT8) {
     const unsigned step = format == INT8 ? 4 : SLAB;
     for (unsigned row = 0; row < M; row++)
       for (unsigned k = 0; k < WIDTH; k++) a[row][k] = number(format);

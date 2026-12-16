@@ -1,6 +1,8 @@
-// A TPU's special-function unit around one EUP, a pipeline of tpu_sfu_latency_cycles taking one register a cycle. A special
-// function sends its group's registers through it and writes vd = f(vs2) when the last leaves; sfu_push queues its
-// registers for it as f(vs2), f the push's field (PUSHED), and sfu_pop takes them back in push order once they are out.
+// A TPU's special-function unit around one EUP: an input queue, a pipeline of tpu_sfu_latency_cycles
+// taking one register a cycle, an output queue. sfu_push computes f(vs2) at issue, a register at a
+// time, into the input queue, f named by its field (PUSHED); sfu_pop takes the results back in push
+// order once they are out. sfu_push is sf.vc.vv 3 (reads vs2, writes nothing; its 11:7 immediate
+// names the function), sfu_pop sf.vc.v.x 3 (writes vd).
 #ifndef TPU_SFU_HPP
 #define TPU_SFU_HPP
 
@@ -10,173 +12,224 @@
 #include <iterator>
 #include <vector>
 
+#if defined(__x86_64__)
+#include <immintrin.h>
+
+// glibc 2.35's libmvec, 8 floats a call; AArch64 has none before glibc 2.38, so arm64 stays scalar.
+extern "C" {
+__m256 _ZGVdN8v_exp2f(__m256);
+__m256 _ZGVdN8v_sinf(__m256);
+__m256 _ZGVdN8v_cosf(__m256);
+__m256 _ZGVdN8v_logf(__m256);
+__m256 _ZGVdN8v_log2f(__m256);
+__m256 _ZGVdN8v_atanf(__m256);
+__m256 _ZGVdN8v_erff(__m256);
+__m256 _ZGVdN8v_tanhf(__m256);
+}
+#define SFU_FLOATS(f) on_floats<::f, _ZGVdN8v_##f>
+#else
+#define SFU_FLOATS(f) on_floats<::f>
+#endif
+
 #include "machine.hpp"
 
 #include "values.hpp"
 
 namespace tpu {
 
-class Sfu : public Component {
-  using Cycle = cp::Cycle;
-  using Host = cp::Host;
-  using Insn = cp::Insn;
-  using Register = std::vector<std::vector<float>>;
-  // One register in the EUP: of a special function (j of its group), or one sfu_push queued.
-  struct Row {
-    Insn insn;
-    uint32_t j = 0;
-    bool special = false;
-    Register pushed;
+class Sfu : public cp::Unit {
+  using Cycle    = cp::Cycle;
+  using Insn     = cp::Insn;
+
+  // One register's results: `count` floats a lane, lane by lane at element [lane * stride + k],
+  // in one allocation.
+  struct Register {
+    uint32_t           count  = 0;
+    uint32_t           stride = 0;
+    std::vector<float> values;
   };
 
  public:
-  // sf.vc.v.iv on custom-2: opcode, funct3, funct6 and vm; FUNCTION_FIELD adds the field at 19:15. sfu_push is
-  // sf.vc.vv 3 (reads vs2, writes nothing; its 11:7 immediate names the function), sfu_pop sf.vc.v.x 3 (writes vd).
-  static constexpr uint32_t FUNCTION = 0xFE00707F, FUNCTION_FIELD = 0xFE0FF07F;
-  static constexpr cp::Encoding VERF{0x2000305B, FUNCTION, "verf"};
-  static constexpr cp::Encoding VTANH{0x2400305B, FUNCTION, "vtanh"};
-  static constexpr cp::Encoding VSIN{0x2800305B, FUNCTION_FIELD, "vsin"};
-  static constexpr cp::Encoding VCOS{0x2800B05B, FUNCTION_FIELD, "vcos"};
-  static constexpr cp::Encoding VLOG{0x2801305B, FUNCTION_FIELD, "vlog"};
-  static constexpr cp::Encoding VATAN{0x2801B05B, FUNCTION_FIELD, "vatan"};
-  static constexpr cp::Encoding VEXP{0x2C00305B, FUNCTION, "vexp"};
+  static constexpr uint32_t FUNCTION = 0xFE00707F;
   static constexpr cp::Encoding SFU_PUSH{0x2E00005B, FUNCTION, "sfu_push"};
   static constexpr cp::Encoding SFU_POP{0x0C00405B, FUNCTION, "sfu_pop"};
 
-  // `name` is the component as its statistics report it; the model that holds the component says it.
-  Sfu(cp::Coprocessor &cp, const char *name) : Component(cp, name) {
-    for (const cp::Encoding *e : ALL) register_insn(*e);
+  // `name` is the component as its statistics report it; the model that holds the component says
+  // it.
+  Sfu(cp::Model &model, const char *name) : cp::Unit(model, name) {
+    for (const cp::Encoding *e : ALL) {
+      register_insn(*e);
+    }
   }
-  void configure(const cp::Config &config) override {
+
+  void configure(const cp::Params &config) override {
     const uint64_t latency = config.uint(LATENCY_KEY, 10);
-    if (latency == 0) throw cp::ConfigError(LATENCY_KEY, "0", "is not a pipeline depth: at least 1");
+    if (latency == 0) {
+      throw cp::ParamError(LATENCY_KEY, "0", "is not a pipeline depth: at least 1");
+    }
     const uint64_t entries = config.uint(QUEUE_KEY, DEFAULT_ENTRIES);
-    if (entries < 1 || entries > UINT32_MAX)
-      throw cp::ConfigError(QUEUE_KEY, config.get(QUEUE_KEY), "is not a queue size");
-    eup_.configure(latency, 1);
-    eup_input_.configure(entries);
-    eup_output_.configure(entries);
+    if (entries < 1 || entries > UINT32_MAX) {
+      throw cp::ParamError(QUEUE_KEY, config.get(QUEUE_KEY), "is not a queue size");
+    }
+    pipeline_.configure(latency, 1);
+    input_.configure(entries);
+    output_.configure(entries);
   }
+
   void reset() override { moved_ = 0; }
-  // The EUP's finished register leaves (a special function's last completes it); a queued push register enters, else
-  // the head's next register; then the head instruction.
+
+  // The EUP's finished register moves into the output queue, if it has room; the input queue's
+  // front enters; then the head instruction.
   void cycle() override {
-    if (eup_.length()) {
-      const Row &out = eup_.front();
-      if (out.special) {
-        const Row row = eup_.pop();
-        if (row.j + 1 == cp::group_size(row.insn)) {
-          values([&](const Host &host) { special_function(host, row.insn); });
-          complete(row.insn);
-        }
-      } else if (eup_output_.push(std::move(eup_.front().pushed))) {
-        eup_.pop();
+    if (pipeline_.length() && output_.push(std::move(pipeline_.front()))) {
+      pipeline_.pop();
+    }
+    if (input_.length() && pipeline_.available()) {
+      if (pipeline_.push(std::move(input_.front()))) {
+        input_.pop();
       }
     }
-    if (eup_input_.length() && eup_.push(Row{Insn{}, 0, false, eup_input_.front()})) eup_input_.pop();
-    if (insns().length() && head(insns().front())) {
+    if (insns().length() && issue_head(insns().front())) {
       insns().pop();
       instructions_.add(1);
       moved_ = 0;
     }
   }
-  // What the [tpu] trace adds to an issue: the EUP's queues for a push or a pop, nothing for a special function.
-  void trace_queues(const vcix_insn &insn) const override {
-    if (form(insn) == SFU_PUSH.match || form(insn) == SFU_POP.match)
-      std::printf(", input queue %u, output queue %u", static_cast<uint32_t>(eup_input_.size()),
-                  static_cast<uint32_t>(eup_output_.size()));
+
+  // What the cp_trace line adds to an issue: the EUP's queues.
+  void trace_queues(const cp::Insn &) const override {
+    std::printf(", input queue %u, output queue %u", static_cast<uint32_t>(input_.size()),
+                static_cast<uint32_t>(output_.size()));
   }
 
  private:
-  // One cycle of the head: a special function's next register enters the EUP; a push queues, a pop takes, what fits,
-  // and both complete with their last register. An element width it does not compute, or a pop with nothing left
-  // anywhere to take, is a fault. True: the head leaves insns().
-  bool head(const Insn &in) {
+  // One cycle of the head: a push queues, a pop takes, what fits, and both complete with their last
+  // register. An unsupported element width, a function the push does not compute, or a pop with
+  // nothing left to take, is a fault. True: the head leaves insns().
+  bool issue_head(const Insn &in) {
     const uint32_t registers = cp::group_size(in);
+    const bool     push      = form(in) == SFU_PUSH.match;
     if (!supported(in)) {
-      fault(in, message("%s: an element of %u bits is not supported", ALL[index(in)]->name, in.sew_bits));
+      fail(in, message("%s: an element of %u bits is not supported",
+                       push ? SFU_PUSH.name : SFU_POP.name, in.sew_bits));
       return true;
     }
-    if (form(in) == SFU_PUSH.match && cp::rd(in) >= std::size(PUSHED)) {
-      fault(in, message("sfu_push: function %u is none of the %zu it computes", cp::rd(in), std::size(PUSHED)));
+    if (push && cp::rd(in) >= std::size(PUSHED)) {
+      fail(in, message("sfu_push: function %u is none of the %zu it computes", cp::rd(in),
+                       std::size(PUSHED)));
       return true;
     }
-    if (form(in) == SFU_PUSH.match) {
-      for (; moved_ < registers; moved_++) {
+
+    if (push) {
+      for (; moved_ < registers && input_.available(); moved_++) {
         Register row;
-        values([&](const Host &host) { row = pushed(host, in, moved_); });
-        if (!eup_input_.push(std::move(row))) break;
+        if (functional()) {
+          const cp::ExecContext &ctx = this->ctx();
+          row                        = compute(ctx, in, moved_);
+        }
+        if (!input_.push(std::move(row))) {
+          break;
+        }
       }
-      if (moved_ == registers) complete(in);
-      return moved_ == registers;
-    }
-    if (form(in) == SFU_POP.match) {
-      for (; moved_ < registers && eup_output_.length(); moved_++) {
-        const Register row = eup_output_.pop();
-        values([&](const Host &host) { popped(host, in, moved_, row); });
-      }
-      if (moved_ == registers) complete(in);
-      else if (!eup_input_.size() && eup_.idle() && !eup_output_.size()) {
-        fault(in, message("sfu_pop: lane %u has no pushed result left", 0u));
-        return true;
+      if (moved_ == registers) {
+        complete(in);
       }
       return moved_ == registers;
     }
-    if (!eup_.push(Row{in, moved_, true, {}})) return false;
-    return ++moved_ == registers;
+
+    for (; moved_ < registers && output_.length(); moved_++) {
+      const Register row = output_.pop();
+      if (functional()) {
+        const cp::ExecContext &ctx = this->ctx();
+        store(ctx, in, moved_, row);
+      }
+    }
+    if (moved_ == registers) {
+      complete(in);
+    } else if (!input_.size() && pipeline_.idle() && !output_.size()) {
+      fail(in, message("sfu_pop: lane %u has no pushed result left", 0u));
+      return true;
+    }
+    return moved_ == registers;
   }
-  // sfu_push's register j of vs2's group: f(x) of its elements per lane, f = PUSHED[the field at 11:7].
-  static Register pushed(const Host &host, const Insn &in, uint32_t j) {
-    const uint32_t per = host.vlen_bits() / 32, from = j * per, to = std::min(in.vl, from + per);
-    Register out(host.lanes());
-    for (uint32_t lane = 0; lane < host.lanes(); lane++)
-      for (uint32_t i = from; i < to; i++) out[lane].push_back(PUSHED[cp::rd(in)](get<float>(host, lane, cp::rs2(in), i)));
+
+  // Register j of vs2's group through f = PUSHED[the field at 11:7], up to vl (0 is 2^x, the v6e's
+  // vpow2, so a push of x * log2(e) is exp).
+  static Register compute(const cp::ExecContext &ctx, const Insn &in, uint32_t j) {
+    const uint32_t per  = ctx.vlen_bits() / 32;
+    const uint32_t from = j * per;
+    const uint32_t to   = std::min(in.vl, from + per);
+    const uint32_t vs   = cp::rs2(in);
+    Register       out;
+    out.count  = to > from ? to - from : 0;
+    out.stride = per;
+    out.values.resize(size_t{ctx.num_lanes()} * per);
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
+      PUSHED[cp::rd(in)](ctx.vreg<float>(lane, vs) + from, out.values.data() + size_t{lane} * per,
+                         out.count);
+    }
     return out;
   }
-  // sfu_pop's register j of vd's group, up to vl.
-  static void popped(const Host &host, const Insn &in, uint32_t j, const Register &got) {
-    const uint32_t per = host.vlen_bits() / 32, from = j * per;
-    for (uint32_t lane = 0; lane < host.lanes() && lane < got.size(); lane++)
-      for (uint32_t k = 0; k < got[lane].size() && from + k < in.vl; k++)
-        put<float>(host, lane, cp::rd(in), from + k, got[lane][k]);
+
+  // Register j of vd's group from a buffer, up to vl.
+  static void store(const cp::ExecContext &ctx, const Insn &in, uint32_t j, const Register &got) {
+    const uint32_t from = j * (ctx.vlen_bits() / 32);
+    if (!got.count) {
+      return;
+    }
+    const uint32_t n = std::min(got.count, in.vl > from ? in.vl - from : 0);
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
+      std::copy_n(got.values.data() + size_t{lane} * got.stride, n,
+                  ctx.vreg_mut<float>(lane, cp::rd(in)) + from);
+    }
   }
-  // Function f of the seven, element by element, on elements of 16, 32 or (vlog, vatan) 64 bits.
-  static void special_function(const Host &host, const Insn &in) {
-    const uint32_t f = index(in), vs = cp::rs2(in), vd = cp::rd(in);
-    for (uint32_t lane = 0; lane < host.lanes(); lane++)
-      for (uint32_t i = 0; i < in.vl; i++)
-        if (in.sew_bits == 16) put<uint16_t>(host, lane, vd, i, double_to_half(SINGLE[f](half_to_float(get<uint16_t>(host, lane, vs, i)))));
-        else if (in.sew_bits == 32) put<float>(host, lane, vd, i, SINGLE[f](get<float>(host, lane, vs, i)));
-        else put<double>(host, lane, vd, i, WIDE[f](get<double>(host, lane, vs, i)));
+
+  // 1 / x, a plain division.
+  static void reciprocal(const float *src, float *dst, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+      dst[i] = 1.0f / src[i];
+    }
   }
-  // The element widths each instruction computes: push and pop 32 bits; a special function 16, 32, or 64 if WIDE.
-  static bool supported(const vcix_insn &in) {
-    if (form(in) == SFU_PUSH.match || form(in) == SFU_POP.match) return in.sew_bits == 32;
-    const uint32_t sew = in.sew_bits;
-    return !in.vl || sew == 16 || sew == 32 || (sew == 64 && WIDE[index(in)]);
-  }
-  static uint32_t form(const vcix_insn &in) { return in.bits & FUNCTION; }
-  // Its place in ALL, which for a special function is its place in SINGLE and WIDE.
-  static uint32_t index(const vcix_insn &in) {
+
+  // F over n floats, a call a lane.
+#if defined(__x86_64__)
+  template <float (*F)(float), __m256 (*V)(__m256)>
+  static void on_floats(const float *src, float *dst, uint32_t n) {
     uint32_t i = 0;
-    while ((in.bits & ALL[i]->mask) != ALL[i]->match) i++;
-    return i;
+    for (; i + 8 <= n; i += 8) {
+      _mm256_storeu_ps(dst + i, V(_mm256_loadu_ps(src + i)));
+    }
+    for (; i < n; i++) {
+      dst[i] = F(src[i]);
+    }
   }
+#else
+  template <float (*F)(float)>
+  static void on_floats(const float *src, float *dst, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+      dst[i] = F(src[i]);
+    }
+  }
+#endif
 
-  static inline const cp::Encoding *const ALL[] = {&VERF, &VTANH, &VSIN, &VCOS, &VLOG, &VATAN, &VEXP, &SFU_PUSH, &SFU_POP};
-  static inline float (*const SINGLE[])(float) = {::erff, ::tanhf, ::sinf, ::cosf, ::logf, ::atanf, ::expf};
-  // What a push computes by its field: 0 is 2^x (the v6e's vpow2, so a push of x * log2(e) is exp), then SINGLE's six.
-  static inline float (*const PUSHED[])(float) = {::exp2f, ::erff, ::tanhf, ::sinf, ::cosf, ::logf, ::atanf};
-  static inline double (*const WIDE[])(double) = {nullptr, nullptr, nullptr, nullptr, ::log, ::atan, nullptr};
-  static constexpr const char *LATENCY_KEY = "tpu_sfu_latency_cycles";
-  static constexpr uint64_t DEFAULT_ENTRIES = 16;
-  static constexpr const char *QUEUE_KEY = "tpu_sfu_queue_registers";
+  // sfu_push and sfu_pop compute 32-bit elements only.
+  static bool supported(const cp_insn &in) { return in.sew_bits == 32; }
 
-  cp::Counter instructions_{*this, "instructions", 1};
-  cp::Queue<Register> eup_input_{*this, "eup_input"};
-  cp::Pipeline<Row> eup_{*this, "eup"};
-  cp::Queue<Register> eup_output_{*this, "eup_output"};
-  uint32_t moved_ = 0;
+  static uint32_t form(const cp_insn &in) { return in.bits & FUNCTION; }
+
+  static inline const cp::Encoding *const ALL[] = {&SFU_PUSH, &SFU_POP};
+  static inline void (*const PUSHED[])(const float *, float *, uint32_t) = {
+      SFU_FLOATS(exp2f), SFU_FLOATS(erff),  SFU_FLOATS(tanhf), SFU_FLOATS(sinf), SFU_FLOATS(cosf),
+      SFU_FLOATS(logf),  SFU_FLOATS(atanf), SFU_FLOATS(log2f), reciprocal};
+  static constexpr const char *LATENCY_KEY     = "tpu_sfu_latency_cycles";
+  static constexpr uint64_t    DEFAULT_ENTRIES = 16;
+  static constexpr const char *QUEUE_KEY       = "tpu_sfu_queue_registers";
+
+  cp::Counter            instructions_{*this, "instructions", 1};
+  cp::Queue<Register>    input_{*this, "eup_input"};
+  cp::Pipeline<Register> pipeline_{*this, "eup"};
+  cp::Queue<Register>    output_{*this, "eup_output"};
+  uint32_t               moved_ = 0;
 };
 
 }  // namespace tpu

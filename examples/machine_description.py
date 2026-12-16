@@ -15,7 +15,7 @@ def refuse(path, why):
     sys.exit(1)
 
 
-# The machine description as vcix_config in include/coprocessor.h defines it.
+# The machine description as cp_params in include/coprocessor.h defines it.
 def machine_description(path):
     with open(path) as f:
         root = next(yaml.compose_all(f, Loader=yaml.SafeLoader), None)

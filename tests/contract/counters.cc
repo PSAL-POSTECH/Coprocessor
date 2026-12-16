@@ -1,4 +1,4 @@
-// Checks of the statistics a model counts in its counters, with no simulator, through the C table.
+// Checks of the statistics a model counts in its counters, with no simulator, through the descriptor.
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -6,12 +6,12 @@
 #include <string>
 #include <vector>
 
-#include "vcix_cp_base.hpp"
+#include "plain_model.hpp"
 
 namespace {
 
 using namespace cp;
-using Insn = vcix_insn;
+using Insn = cp_insn;
 
 int failed = 0;
 
@@ -44,15 +44,15 @@ struct Room {
 // three slots, which one row a cycle enters; a pop takes up to vl once vl are out or none is on its way. Pushed more
 // than popped, the output queue fills and the line stops. Counters: what entered each, and the rows in the line.
 template <Variant V>
-class Toy : public Model {
+class Toy : public cp_test::PlainModel {
  public:
   const char *name() const override { return "toy"; }
-  std::vector<Encoding> owns() const override {
+  std::vector<Encoding> encodings() const override {
     return {{bits_of(OP), FORM_MASK, "op"},
             {bits_of(PUSH), FORM_MASK, "array push"},
             {bits_of(POP), FORM_MASK, V == CLASHING_ENCODINGS ? "array_push" : "pop"}};
   }
-  void execute(const Host &, const Insn &) override {}
+  void execute(const ExecContext &, const Insn &) override {}
   bool can_accept(const Insn &insn, Cycle now) const override {
     if (form_of(insn) == OP) return issue_room_.available(now) >= 1 && lanes_room_.available(now) >= insn.vl;
     if (form_of(insn) == PUSH) return insn.vl <= QUEUE - input_;
@@ -93,17 +93,17 @@ class Toy : public Model {
   bool line_[SLOTS] = {};
 };
 
-const vcix_config NO_CONFIG = {nullptr, [](void *, const char *) -> const char * { return nullptr; }};
+const cp_params NO_CONFIG = {nullptr, [](void *, const char *) -> const char * { return nullptr; }};
 
-std::vector<uint64_t> read(const vcix_model *m, void *self) {
+std::vector<uint64_t> read(const cp_descriptor *m, void *self) {
   std::vector<uint64_t> values(m->num_stats(self));
   m->read_stats(self, values.data());
   return values;
 }
 
-// Runs a seeded program through the C table: in each cycle tick, commit what is ready, sometimes squash, issue.
+// Runs a seeded program through the descriptor: in each cycle tick, commit what is ready, sometimes squash, issue.
 struct Driver {
-  const vcix_model *m = export_model<Toy<GOOD>>();
+  const cp_descriptor *m = export_descriptor<Toy<GOOD>>();
   void *self;
   std::mt19937 rng;
   std::deque<std::pair<Id, Insn>> in_flight;
@@ -172,38 +172,38 @@ struct Driver {
 };
 
 void the_list() {
-  const vcix_model *m = export_model<Toy<GOOD>>();
+  const cp_descriptor *m = export_descriptor<Toy<GOOD>>();
   char error[128] = "";
   void *self = m->create(&NO_CONFIG, error, sizeof error);
   const size_t n = m->num_stats(self);
   bool ok = n == 4 + 3 && m->stat(self, n) == nullptr;
-  const vcix_stat want[] = {{"pipe", "instructions", 2}, {"pipe", "elements", 8}, {"array", "rows", 1},
+  const cp_stat want[] = {{"pipe", "instructions", 2}, {"pipe", "elements", 8}, {"array", "rows", 1},
                             {"array", "rows_in_flight", 0}, {"committed", "op", 0}, {"committed", "array push", 0},
                             {"committed", "pop", 0}};
   for (size_t i = 0; ok && i < n; i++) {
-    const vcix_stat *s = m->stat(self, i);
+    const cp_stat *s = m->stat(self, i);
     ok = !strcmp(s->group, want[i].group) && !strcmp(s->name, want[i].name) && s->capacity == want[i].capacity;
   }
   expect(ok, "the list: each counter as counters() gives it, its capacity 0 for a plain count, then a commit count per "
              "encoding of capacity 0");
   m->destroy(self);
 
-  const auto refused = [](const vcix_model *t, const char *why) {
+  const auto refused = [](const cp_descriptor *t, const char *why) {
     char e[160] = "";
     void *s = t->create(&NO_CONFIG, e, sizeof e);
     if (s) t->destroy(s);
     if (s || std::string(e) != why) printf("refused with '%s'\n", e);
     return !s && std::string(e) == why;
   };
-  expect(refused(export_model<Toy<NAMED_COMMITTED>>(),
+  expect(refused(export_descriptor<Toy<NAMED_COMMITTED>>(),
                  "a counter's group is named 'committed', the name of the commit counts") &&
-             refused(export_model<Toy<LISTED_TWICE>>(),
-                     "counters pipe.instructions and pipe.instructions are both vcix.pipe.instructions as statistics"),
+             refused(export_descriptor<Toy<LISTED_TWICE>>(),
+                     "counters pipe.instructions and pipe.instructions are both cp.pipe.instructions as statistics"),
          "create refuses a group named committed and a counter listed twice");
-  expect(refused(export_model<Toy<CLASHING_GROUPS>>(), "groups pi.pe and pi_pe are both pi_pe as statistics") &&
-             refused(export_model<Toy<CLASHING_NAMES>>(),
-                     "counters pipe.la.nes and pipe.la_nes are both vcix.pipe.la_nes as statistics") &&
-             refused(export_model<Toy<CLASHING_ENCODINGS>>(),
+  expect(refused(export_descriptor<Toy<CLASHING_GROUPS>>(), "groups pi.pe and pi_pe are both pi_pe as statistics") &&
+             refused(export_descriptor<Toy<CLASHING_NAMES>>(),
+                     "counters pipe.la.nes and pipe.la_nes are both cp.pipe.la_nes as statistics") &&
+             refused(export_descriptor<Toy<CLASHING_ENCODINGS>>(),
                      "encodings 'array push' and 'array_push' are both committed.array_push as statistics"),
          "create refuses two groups, two counters of a group or two encodings whose names differ only where "
          "stat_name() prints '_'");

@@ -1,7 +1,7 @@
-// Built two ways, each a library a caller must refuse: WHICH 1 hands over no table, 2 a table of another ABI version.
-#include "vcix_cp_base.hpp"
+// Built two ways, each a library a caller must refuse: WHICH 1 hands over no descriptor, 2 a descriptor of another ABI version.
+#include "cp.hpp"
 
-extern "C" __attribute__((visibility("default"))) const vcix_model *coprocessor_model(void) {
-  static const vcix_model other_abi = {COPROCESSOR_ABI_VERSION + 1};
+extern "C" __attribute__((visibility("default"))) const cp_descriptor *cp_get_descriptor(void) {
+  static const cp_descriptor other_abi = {CP_ABI_VERSION + 1};
   return WHICH == 1 ? nullptr : &other_abi;
 }

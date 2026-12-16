@@ -1,5 +1,5 @@
 // The matrix unit of libtpuv6e.so against a formula: an array of 2 x LANES columns, an operand of two registers, words
-// of a single, two bfloat16 rows, four int8 or four E4M3, weights staged half the depth at a time, results popped half
+// of two bfloat16 rows, four int8 or four E4M3, weights staged half the depth at a time, results popped half
 // at a time. Usage: mxu [arrays | arrays-add | arrays-add-int8 | int8 | e4m3 | e5m2 | what the model refuses]; arrays and
 // arrays-add: tpu_mxu_units: 2; int8: words
 // of four int8 rows, popped as int32; e4m3, e5m2: words of four 8-bit float rows, E5M2 named by rd[4].
@@ -53,14 +53,13 @@ static uint8_t e5m2_of(uint32_t bits) {
   return (uint8_t)((bits >> 24 & 0x80) | exponent << 2 | (bits >> 21 & 0x3));
 }
 // Rows of `format` in one word; E5M2 is format 2 in the field, set apart only in rd.
-static unsigned pack_of(unsigned format) { return format == SINGLE ? 1 : format == BF16 ? 2 : 4; }
+static unsigned pack_of(unsigned format) { return format == BF16 ? 2 : 4; }
 // `rows` rows of the columns from `first`, a column per lane, as the words of `format`.
 static void place(float (*matrix)[WIDTH], unsigned rows, unsigned first, unsigned format) {
   for (unsigned lane = 0; lane < LANES; lane++)
     for (unsigned row = 0; row < rows; row++) {
       const uint32_t bits = bits_of(matrix[row][first + lane]);
-      if (format == SINGLE) *(uint32_t *)spad(lane, IN + 4 * row) = bits;
-      else if (format == INT8) *(int8_t *)spad(lane, IN + row) = (int8_t)matrix[row][first + lane];
+      if (format == INT8) *(int8_t *)spad(lane, IN + row) = (int8_t)matrix[row][first + lane];
       else if (format == E4M3) *(uint8_t *)spad(lane, IN + row) = e4m3_of(bits);
       else if (format == E5M2) *(uint8_t *)spad(lane, IN + row) = e5m2_of(bits);
       else *(uint16_t *)spad(lane, IN + 2 * row) = (uint16_t)(bits >> 16);
@@ -143,20 +142,20 @@ static unsigned check_as(float (*a)[WIDTH], unsigned from, unsigned rows, unsign
   checked += 2 * LANES * rows;
   return wrong;
 }
-static unsigned check(float (*a)[WIDTH], unsigned from, unsigned rows) { return check_as(a, from, rows, SINGLE); }
+static unsigned check(float (*a)[WIDTH], unsigned from, unsigned rows) { return check_as(a, from, rows, BF16); }
 
 static int refused(const char *which) {
   static float one[2][WIDTH];
   if (!strcmp(which, "pop")) {              // a vpop of what was never computed
     k_vpop(0, spad(0, OUT), 1, UPPER, 0);
   } else if (!strcmp(which, "matmul")) {    // a vmatmul with no vmatprep before it
-    k_vmatmul(spad(0, IN), 0, 1, SINGLE, 0);
+    k_vmatmul(spad(0, IN), 0, 1, BF16, 0);
   } else if (!strcmp(which, "push")) {      // a vmatpush after the vmatprep of an input
-    k_vmatprep(spad(0, IN), 0, 1, SINGLE | INPUTS, 0);
-    k_vmatpush(spad(0, IN), 0, 1, SINGLE | PUSH1, 0);
+    k_vmatprep(spad(0, IN), 0, 1, BF16 | INPUTS, 0);
+    k_vmatpush(spad(0, IN), 0, 1, BF16 | PUSH1, 0);
   } else if (!strcmp(which, "rows")) {      // two words under the vmatprep, one under the vmatpush
-    k_vmatprep(spad(0, IN), 0, 2, SINGLE, 0);
-    k_vmatpush(spad(0, IN), 0, 1, SINGLE | PUSH1, 0);
+    k_vmatprep(spad(0, IN), 0, 2, BF16, 0);
+    k_vmatpush(spad(0, IN), 0, 1, BF16 | PUSH1, 0);
   } else if (!strcmp(which, "weights")) {   // a vmatmul that latches before any weight
     operand(k_vmatmul, one, 2, BF16, INPUTS, LATCH);
   } else if (!strcmp(which, "latch")) {     // weights pushed, and no vmatmul has latched them
@@ -174,8 +173,14 @@ static int refused(const char *which) {
     prep(one, 2, BF16, INPUTS);
     operand(k_vmatpush, one, 2, BF16, 0, PUSH1);
     prep(one, 2, BF16, INPUTS);
-  } else if (!strcmp(which, "e5m2-format")) {  // rd[4] on a word of singles
-    k_mxu_prep_32_e5m2(spad(0, IN), 0, 1, SINGLE, 0);
+  } else if (!strcmp(which, "e5m2-format")) {  // rd[4] on a word of bfloat16
+    k_mxu_prep_32_e5m2(spad(0, IN), 0, 1, BF16, 0);
+  } else if (!strcmp(which, "singles-prep")) {  // format 0 is no operand format
+    k_vmatprep(spad(0, IN), 0, 1, SINGLE, 0);
+  } else if (!strcmp(which, "singles-push")) {
+    k_vmatpush(spad(0, IN), 0, 1, SINGLE | PUSH1, 0);
+  } else if (!strcmp(which, "singles-matmul")) {
+    k_vmatmul(spad(0, IN), 0, 1, SINGLE | LATCH, 0);
   } else if (!strcmp(which, "pop-singles")) {  // int8 rows popped as singles
     operand(k_vmatpush, one, 4, INT8, 0, PUSH1);
     operand(k_vmatmul, one, 4, INT8, INPUTS, LATCH);
@@ -193,13 +198,13 @@ static int refused(const char *which) {
     prep(one, 4, INT8, INPUTS);
     bring(k_vmatmul, one, 4, E4M3, 0);
   } else if (!strcmp(which, "words")) {     // elements of 16 bits
-    k_mxu_push_16(spad(0, IN), 0, 1, SINGLE, 0);
+    k_mxu_push_16(spad(0, IN), 0, 1, BF16, 0);
   } else if (!strcmp(which, "pop-array")) { // a vpop of array 1 on a machine of one array
     k_mxu_pop_32_a1(0, spad(0, OUT), 1, 0, 0);
   } else if (!strcmp(which, "pop-add")) {   // a vpop adding array 1's rows on a machine of one array
     k_vpop(0, spad(0, OUT), 1, ADDED, 0);
   } else if (!strcmp(which, "array")) {     // a vmatmul for array 2 on a machine of two
-    k_mxu_matmul_32_a2(spad(0, IN), 0, 1, SINGLE, 0);
+    k_mxu_matmul_32_a2(spad(0, IN), 0, 1, BF16, 0);
   }
   puts("it ran");
   return 0;
@@ -361,7 +366,8 @@ int main(int argc, char **argv) {
   enum { M = 16 };
   static float a[M][WIDTH], low[M][WIDTH], b[3][WIDTH][WIDTH], slab[SLAB][WIDTH];
   unsigned wrong = 0;
-  for (unsigned format = SINGLE; format <= BF16; format += BF16 - SINGLE) {
+  {
+    const unsigned format = BF16;
     for (unsigned row = 0; row < M; row++)
       for (unsigned k = 0; k < WIDTH; k++) {
         a[row][k] = value();

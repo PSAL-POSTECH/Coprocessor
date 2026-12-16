@@ -34,7 +34,7 @@ on_model() {
 echo "-- the matrix unit, checked against a formula"
 on_model mxu -- mxu; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
-echo "  operands as two registers, words of singles and bfloat16, weights staged a half of the depth at a time and latched, each operand's upper half held apart in the v6e's orders, popped a half at a time: $(tail -n1 "$OUT/mxu.out") (exit $rc)"
+echo "  operands as two registers, words of bfloat16, weights staged a half of the depth at a time and latched, each operand's upper half held apart in the v6e's orders, popped a half at a time: $(tail -n1 "$OUT/mxu.out") (exit $rc)"
 
 # refused <which> <text>: the run ends there, with this on standard error.
 refused() {
@@ -47,13 +47,13 @@ echo "-- what the matrix unit does not carry out"
 refused pop "tpu: vpop: 1 rows asked of the upper half, 0 computed"
 refused matmul "tpu: vmatmul: no vmatprep of its upper half came before it"
 refused push "tpu: vmatpush: no vmatprep of its upper half came before it"
-refused rows "tpu: vmatpush: 1 rows, and the vmatprep before it held 2"
+refused rows "tpu: vmatpush: 2 rows, and the vmatprep before it held 4"
 refused weights "tpu: vmatmul: no weight was pushed before it"
 refused latch "tpu: vmatmul: no weights were latched before it, and it does not latch"
 refused depth "tpu: vmatpush: field 3 names no half of the depth: [4:3] is 1 or 2"
 refused push3 "tpu: vmatpush: [4:3] 3 is the v6e's vmatpush3, which is not modelled"
-refused prep-weights "vcix_cp: vmatprep waits, and nothing in its unit moves any more"
-refused prep-inputs "vcix_cp: vmatprep waits, and nothing in its unit moves any more"
+refused prep-weights "cp: vmatprep waits, and nothing in its unit moves any more"
+refused prep-inputs "cp: vmatprep waits, and nothing in its unit moves any more"
 refused words "tpu: vmatpush: its elements are words of 32 bits, not of 16"
 refused pop-array "tpu: vpop: array 1, and the machine has 1 (tpu_mxu_units)"
 refused pop-add "tpu: vpop: [3] adds array 1's rows, and the machine has 1 (tpu_mxu_units)"
@@ -74,7 +74,10 @@ echo "  words of four E4M3 rows (format 2), a tile pushed four rows at a time an
 on_model mxu-e5m2 -- mxu e5m2; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  words of four E5M2 rows (format 2, rd[4]), a tile pushed four rows at a time and latched: $(tail -n1 "$OUT/mxu-e5m2.out") (exit $rc)"
-refused e5m2-format "tpu: vmatprep: rd[4] names E5M2, and format 0 is no 8-bit float"
+refused e5m2-format "tpu: vmatprep: rd[4] names E5M2, and format 3 is no 8-bit float"
+refused singles-prep "tpu: vmatprep: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
+refused singles-push "tpu: vmatpush: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
+refused singles-matmul "tpu: vmatmul: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
 
 echo "-- the matrix unit with tpu_mxu_units: 2"
 { cat "$MACHINE/machine.yml"; echo "tpu_mxu_units: 2"; } > "$OUT/machine-mxu2.yml"

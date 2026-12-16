@@ -10,16 +10,16 @@ is timed on.
 Read first:
 
 - [README.md](../../README.md): the C ABI, the timing rules, the cp engine
-  (`cp::Component`, its `insns()` and its blocks).
+  (`cp::Unit`, its `insns()` and its blocks).
 - [examples/tpu/README.md](../tpu/README.md): the units `Sfu`, `Misc`, `Xlu`,
-  the `[tpu]` trace, the statistics, and the generic gem5 machine.
+  the `cp_trace` lines, the statistics, and the generic gem5 machine.
 - [examples/tpuv6e/README.md](../tpuv6e/README.md): what `vmatprep`,
   `vmatpush`, `vmatmul` and `vpop` do.
 
 ```
                   libtpuv3.so  (tpuv3.cc)
   ┌────────────────────────────────────────────────────────────┐
-  │ tpu::Coprocessor                                           │
+  │ Tpuv3 (cp::Model)                                          │
   │  ┌───────────┐ ┌────────────┐ ┌───────────┐ ┌────────────┐ │
   │  │ tpu::Sfu  │ │ tpu::Misc  │ │ tpu::Xlu  │ │ tpu::Mxu   │ │
   │  │ TPUV3_SFU │ │ TPUV3_MISC │ │ TPUV3_XLU │ │ <Shape>    │ │
@@ -47,7 +47,7 @@ tests/tpuv3/run.sh build
 
 `tests/tpuv3/run.sh` writes each gem5 run's log to `build/tpuv3-<run>.gem5.log`
 and its statistics to `build/m5out-tpuv3-<run>/stats.txt`. The trace lines
-quoted below are `grep '^\[tpu\]'` of such logs. `source scripts/sim.sh
+quoted below are `grep '^\[cp\]'` of such logs. `source scripts/sim.sh
 build` gives the helpers (`rv_program`, `spike_run`, `gem5_run`) that the
 other Reproduce blocks use.
 </details>
@@ -63,9 +63,9 @@ struct Shape {
   static constexpr bool WORD_A_CYCLE = false;
 };
 
-class Tpuv3 final : public tpu::Coprocessor {
+class Tpuv3 final : public cp::Model {
  public:
-  const char *name() const override { return "tpuv3"; }
+  Tpuv3() : cp::Model("tpuv3") {}
 
  private:
   tpu::Sfu sfu_{*this, "TPUV3_SFU"};
@@ -93,10 +93,10 @@ file holds the shape the compiler and the model both read. `libtpuv6e.so` with
 `1`, `1` and `0` runs `mxu.S` and `mxu_rate.S` as `libtpuv3.so` does
 (`tests/tpuv3/run.sh`, asserted, with the values each key refuses).
 
-gem5 reports each component's counters ([tpu: statistics](../tpu/README.md#statistics-each-components-counters));
-a component's ports, `insns()`, queues and pipelines are no statistic. The
+gem5 reports each unit's counters ([tpu: statistics](../tpu/README.md#statistics-each-units-counters));
+a unit's bandwidths, `insns()`, queues and pipelines are no statistic. The
 model lists them in the order of `tpuv3.cc`: SFU, MISC, XLU, MXU
-(`tests/tpuv3/ports.cc` reads the C table with no simulator); gem5's
+(`tests/tpuv3/ports.cc` reads the descriptor with no simulator); gem5's
 `stats.txt` sorts the groups by name:
 
 ```
@@ -107,6 +107,12 @@ The unit classes and their instructions are described once, in
 [examples/tpu/README.md](../tpu/README.md). The DMA's instructions are
 `Misc`'s, as in the tpu model. This model has no systolic or multi-precision
 array.
+
+Its `tpu::Sfu` is the EUP alone: `sfu_push` and `sfu_pop`, with the nine
+functions of the tpu example. It has no special-function instruction that
+writes a vector register (`verf`, `vtanh`, `vsin`, `vcos`, `vlog`, `vatan`,
+`vexp` are gone): they are illegal instructions here, and a transcendental is a
+push and a pop, as on the v6e.
 
 ## The matrix unit at 4 lanes: v3 and v6e side by side
 
@@ -137,10 +143,10 @@ The delay line's default length is `2 x REGISTERS x lanes - 1`
 output queue on the v3, two on the v6e (`mxu.hpp:99-109`):
 
 ```
-[tpu] issue vpop: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0          <- tpuv3
-[tpu] commit vpop: 13 cycles after its issue
-[tpu] issue vpop: 1 cycles after the last issue, 1 in flight, input queue 0, output queues 0 and 0   <- tpuv6e
-[tpu] commit vpop: 19 cycles after its issue
+[cp] issue vpop: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0          <- tpuv3
+[cp] commit vpop: 13 cycles after its issue
+[cp] issue vpop: 1 cycles after the last issue, 1 in flight, input queue 0, output queues 0 and 0   <- tpuv6e
+[cp] commit vpop: 19 cycles after its issue
 ```
 
 The first pair is from `tests/tpuv3/mxu.S` (walked below). The second is
@@ -158,7 +164,7 @@ carries out:
 
     4   3   2   1   0
   ┌───────┬───┬───────┐
-  │ DEPTH │ 2 │FORMAT │   FORMAT [1:0]  0 single, 1 four int8, 2 four 8-bit floats, 3 two bfloat16
+  │ DEPTH │ 2 │FORMAT │   FORMAT [1:0]  1 four int8, 2 four 8-bit floats, 3 two bfloat16 (0, a single, faults)
   └───────┴───┴───────┘   [2]           vmatprep: weights or inputs
                                         vmatmul:  latch the staged weights
                                         vpop:     0 lower, 1 upper half of the columns   <- 1 refused on v3
@@ -177,7 +183,7 @@ the object that `run.sh` builds (`build/tpuv3-mxu.o`):
   080031db  sf.vc.v.i 0x2, 0x0, v3, 0x0   vpop      field  0
 ```
 
-The three forms are a `fault` as the instruction reaches the head of the
+The three forms are a `fail` as the instruction reaches the head of the
 unit's `insns()` (`mxu.hpp:214-215`, `220-221`, `228-229`). On Spike the model
 ends the run with the reason, exit 1. `tests/tpuv3/functional/run.sh` asserts
 these three:
@@ -186,6 +192,14 @@ these three:
 tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half
 tpu: vmatpush: [4:3] 2 names a second half of the depth, which an array of lanes x lanes has not
 tpu: vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not
+```
+
+A vmatprep, vmatpush or vmatmul of format 0 (singles) is refused too, as it
+reaches the head, on every machine (`tests/tpuv3/functional/run.sh`, the cases
+`singles-prep`, `singles-push` and `singles-matmul`):
+
+```
+tpu: vmatmul: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16
 ```
 
 On gem5 the instruction is accepted and issued; the run ends with the same
@@ -201,8 +215,8 @@ $ echo $?
 $ gem5.opt -d m5out examples/gem5_se.py --model build/libtpuv3.so --config lanes4.yml \
     --max-ticks 100000000 prep
 ...
-[tpu] issue vmatprep: the first, input queue 0, output queue 0
-[tpu] commit vmatprep: 1 cycles after its issue
+[cp] issue vmatprep: the first, input queue 0, output queue 0
+[cp] commit vmatprep: 1 cycles after its issue
 tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half
 $ echo $?
 1
@@ -229,7 +243,7 @@ main:
 ```
 source scripts/sim.sh build
 rv_program prep.S prep
-printf 'tpu_trace: 1\nvpu_num_lanes: 4\n' > lanes4.yml
+printf 'cp_trace: 1\nvpu_num_lanes: 4\n' > lanes4.yml
 spike_run build/libtpuv3.so tests/tpu/functional/machine.yml prep
 gem5_run m5out build/libtpuv3.so lanes4.yml prep --max-ticks 100000000
 ```
@@ -251,8 +265,8 @@ stays the v6e's: two slots, a word a cycle (below).
 
 ## A row a cycle, not a word a cycle
 
-A `vmatmul` operand is `vl` words of 32 bits. A word holds one single, or two
-16-bit rows ([tpuv6e: words and rows](../tpuv6e/README.md#words-and-rows)).
+A `vmatmul` operand is `vl` words of 32 bits. A word holds two bfloat16 rows
+or four 8-bit rows (a word of one single, format 0, is refused) ([tpuv6e: words and rows](../tpuv6e/README.md#words-and-rows)).
 
 `vmatmul` puts its rows in the array's input queue, the first row of each
 word tagged with the rows that enter the line with it (`mxu.hpp:302-312`):
@@ -301,7 +315,7 @@ latches them, and pops the result in two halves of 4 rows. The machine
 description is `tests/tpuv3/mxu.yml`, 4 lanes and queues of 8:
 
 ```yaml
-tpu_trace: 1
+cp_trace: 1
 vpu_num_lanes: 4
 tpu_mxu_queue_entries: 8
 ```
@@ -309,14 +323,14 @@ tpu_mxu_queue_entries: 8
 The array is 4 x 4 and the line has 2 x 4 - 1 = 7 stages. The trace:
 
 ```
-[tpu] issue vmatpush: the first, input queue 0, output queue 0
-[tpu] issue vmatmul: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
-[tpu] commit vmatpush: 1 cycles after its issue
-[tpu] issue vpop: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
-[tpu] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
-[tpu] commit vmatmul: 2 cycles after its issue
-[tpu] commit vpop: 13 cycles after its issue
-[tpu] commit vpop: 17 cycles after its issue
+[cp] issue vmatpush: the first, input queue 0, output queue 0
+[cp] issue vmatmul: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] commit vmatpush: 1 cycles after its issue
+[cp] issue vpop: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
+[cp] commit vmatmul: 2 cycles after its issue
+[cp] commit vpop: 13 cycles after its issue
+[cp] commit vpop: 17 cycles after its issue
 ```
 
 Cycle by cycle, counting from the `vmatpush`:
@@ -333,7 +347,7 @@ Cycle by cycle, counting from the `vmatpush`:
   cycle 18   the second vpop takes the next 4, which came out one a cycle: 17 after its issue.
 ```
 
-The matrix unit's counters (`stats.txt`, under `...vcix.TPUV3_MXU`):
+The matrix unit's counters (`stats.txt`, under `...cp.TPUV3_MXU`):
 
 ```
 rows              8    rows in, at most 1 a cycle: 8 cycles of pure streaming
@@ -373,57 +387,58 @@ runs `mxu` and `tpuv6e-bound-4`).
 ### Room in the input queue: `tests/tpuv3/mxu_rate.S`
 
 A `vmatmul` is carried out only when all its rows fit the input queue. This
-program pushes weights (field 8: singles, lower half), runs a `vmatmul` of 4
-singles that latches (field 4), then a `vmatmul` of 4 bfloat16 words, 8 rows
-(field 3), then pops 4 rows three times.
+program pushes weights (field 11: bfloat16, lower half), runs a `vmatmul` of 4
+bfloat16 words, 8 rows, that latches (field 7), then a second `vmatmul` of 4
+bfloat16 words, 8 rows (field 3), then pops 4 rows three times.
 
 With queues of 8 (`tests/tpuv3/mxu.yml`):
 
 ```
-[tpu] issue vmatpush: the first, input queue 0, output queue 0
-[tpu] issue vmatmul: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
-[tpu] commit vmatpush: 1 cycles after its issue
-[tpu] issue vmatmul: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
-[tpu] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
-[tpu] commit vmatmul: 2 cycles after its issue
-[tpu] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 4, output queue 0
-[tpu] issue vpop: 1 cycles after the last issue, 3 in flight, input queue 3, output queue 0
-[tpu] commit vmatmul: 6 cycles after its issue
-[tpu] commit vpop: 13 cycles after its issue
-[tpu] commit vpop: 17 cycles after its issue
-[tpu] commit vpop: 20 cycles after its issue
+[cp] issue vmatpush: the first, input queue 0, output queue 0
+[cp] issue vmatmul: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] commit vmatpush: 1 cycles after its issue
+[cp] issue vmatmul: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
+[cp] commit vmatmul: 2 cycles after its issue
+[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 8, output queue 0
+[cp] issue vpop: 1 cycles after the last issue, 3 in flight, input queue 7, output queue 0
+[cp] commit vmatmul: 10 cycles after its issue
+[cp] commit vpop: 13 cycles after its issue
+[cp] commit vpop: 16 cycles after its issue
+[cp] commit vpop: 20 cycles after its issue
 ```
 
-- The first `vmatmul` is carried out at 2, its 4 singles in the queue (the
-  `vpop` accepted at 2 shows them: `input queue 4`).
+- The first `vmatmul` is carried out at 2, its 8 rows in the queue (the
+  `vpop` accepted at 2 shows them: `input queue 8`).
 - The second `vmatmul`, at the head from 2, needs room for 8 rows in a queue
-  of 8. It waits until the 4 singles have entered the line, and is carried
-  out at 7 (6 cycles after its issue at 1).
-- The first `vpop` commits 13 cycles after its issue: the singles' 4 cycles to
-  enter and 7 stages, as in `mxu.S`. The second takes the first 4 bfloat16
-  rows, which entered from 8: 17. The third, the last 4: 20.
-- 12 rows go in; rows_in_flight is 84 = 12 x 7.
+  of 8. It waits until the first's 8 rows have entered the line, and is
+  carried out at 11 (10 cycles after its issue at 1).
+- The first `vpop` commits 13 cycles after its issue: the first 4 rows' 4
+  cycles to enter and 7 stages, as in `mxu.S`. The second takes the first
+  `vmatmul`'s next 4 rows: 16. The third takes the second's first 4, which
+  entered from 12: 20.
+- 16 rows go in; rows_in_flight is 112 = 16 x 7.
 
 With queues of 16 the second `vmatmul` does not wait for room. It waits one
 cycle for the MXU slot:
 
 ```
-[tpu] issue vmatmul: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
-[tpu] commit vmatpush: 1 cycles after its issue
-[tpu] issue vmatmul: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
-[tpu] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
-[tpu] commit vmatmul: 2 cycles after its issue
-[tpu] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 4, output queue 0
-[tpu] commit vmatmul: 2 cycles after its issue
-[tpu] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 11, output queue 0
-[tpu] commit vpop: 13 cycles after its issue
-[tpu] commit vpop: 16 cycles after its issue
-[tpu] commit vpop: 19 cycles after its issue
+[cp] issue vmatmul: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] commit vmatpush: 1 cycles after its issue
+[cp] issue vmatmul: 1 cycles after the last issue, 1 in flight, input queue 0, output queue 0
+[cp] issue vpop: 0 cycles after the last issue, 2 in flight, input queue 0, output queue 0
+[cp] commit vmatmul: 2 cycles after its issue
+[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 8, output queue 0
+[cp] commit vmatmul: 2 cycles after its issue
+[cp] issue vpop: 1 cycles after the last issue, 2 in flight, input queue 15, output queue 0
+[cp] commit vpop: 13 cycles after its issue
+[cp] commit vpop: 16 cycles after its issue
+[cp] commit vpop: 19 cycles after its issue
 ```
 
-The third `vpop`, accepted at 3, sees 3 singles and the 8 bfloat16 rows
-(`input queue 11`); the bfloat16 rows enter right behind the singles, so the
-second and third `vpop` commit 16 and 19.
+The third `vpop`, accepted at 3, sees 7 rows of the first `vmatmul` and the
+8 of the second (`input queue 15`); the second's rows enter right behind the
+first's, so the second and third `vpop` commit 16 and 19.
 
 <details><summary>Reproduce</summary>
 
@@ -461,8 +476,8 @@ one key more:
 
 ```
 source scripts/sim.sh build
-printf 'tpu_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 8\ntpu_mxu_delay_cycles: 3\n' > delay-3.yml
-gem5_run m5out-delay-3 build/libtpuv3.so delay-3.yml build/tpuv3-mxu --max-ticks 100000000 | grep '^\[tpu\]'
+printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 8\ntpu_mxu_delay_cycles: 3\n' > delay-3.yml
+gem5_run m5out-delay-3 build/libtpuv3.so delay-3.yml build/tpuv3-mxu --max-ticks 100000000 | grep '^\[cp\]'
 grep -E 'TPUV3_MXU\.(rows|rows_in_flight)' m5out-delay-3/stats.txt
 ```
 </details>
@@ -599,7 +614,7 @@ v3.
   funcUnits  00-07   scalar unit A: FP, Int, Int, IntMul, IntDiv, Pred, Mem, Misc
              08-15   scalar unit B: the same
              16      the Coprocessor unit: the model's statistics are under
-                     system.cpu.executeFuncUnits.funcUnits16.vcix.TPUV3_*
+                     system.cpu.executeFuncUnits.funcUnits16.cp.TPUV3_*
              17-21   vector group A: Config, Config, LdSt, LdSt, VALU (21)
              22-26   vector group B: Config, Config, LdSt, LdSt, VALU (26)
              27-28   Int, Int: the fifth and sixth integer units
@@ -634,7 +649,7 @@ four programs on a copy of `script_systolic.py` with `clock="1GHz"`:
                  1GHz     514                                   514000
 ```
 
-Every 940 MHz tick count is the cycle count x 1064. The `[tpu]` trace of
+Every 940 MHz tick count is the cycle count x 1064. The `[cp]` trace of
 `mxu.S` is the same at both clocks.
 
 <details><summary>Reproduce: the 1GHz runs</summary>
@@ -647,7 +662,7 @@ for p in scratchpad valu loads mxu; do
   gem5.opt -d m5out-1g-$p examples/tpuv3/gem5/script_1ghz.py -c build/tpuv3-$p --model build/libtpuv3.so "${yml[@]}" > 1g-$p.log
 done
 grep -E '^(system.cpu.numCycles|simTicks)' m5out-1g-*/stats.txt build/m5out-tpuv3-machine-*/stats.txt
-diff <(grep '^\[tpu\]' build/tpuv3-machine-mxu.gem5.log) <(grep '^\[tpu\]' 1g-mxu.log)
+diff <(grep '^\[cp\]' build/tpuv3-machine-mxu.gem5.log) <(grep '^\[cp\]' 1g-mxu.log)
 ```
 
 The copy must sit in `examples/tpuv3/gem5/`: it imports `vpu_config` from

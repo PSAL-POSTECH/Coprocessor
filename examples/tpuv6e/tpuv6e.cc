@@ -1,6 +1,9 @@
-// Example: a TPU v6e as one model, libtpuv6e.so: the tpu example's special-function, misc and cross-lane units, and
-// its matrix unit (tpu/mxu.hpp) in the v6e's shape, in place of the systolic array and the multi-precision array.
-#include "vcix_cp_base.hpp"
+// Example: a TPU v6e as one model, libtpuv6e.so: the tpu example's special-function, misc and
+// cross-lane units, and its matrix unit (tpu/mxu.hpp) in the v6e's shape, in place of the systolic
+// array and the multi-precision array. On one v6e an int8 GEMM takes 0.50 to 0.53 of the bfloat16
+// one's time for K >= 512, with the same weight latches and half the pushes and vmatmuls
+// (tpu-perf-archive runs/v6e/mxu_int8/probes, PR #16).
+#include "cp.hpp"
 
 #include "tpu/machine.hpp"
 #include "tpu/misc.hpp"
@@ -10,28 +13,26 @@
 
 namespace {
 
-// The v6e's MXU: 256 x 256 on 128 lanes, so an operand is two registers; two MXU slots a bundle, shared by its
-// MXUs; a word of two 16-bit rows a cycle, and four int8 rows: on one v6e an int8 GEMM takes 0.50 to 0.53 of the
-// bfloat16 one's time for K >= 512, with the same weight latches and half the pushes and vmatmuls (tpu-perf-archive
-// runs/v6e/mxu_int8/probes, PR #16).
+// The v6e's MXU: 256 x 256 on 128 lanes, so an operand is two registers; two MXU slots a bundle,
+// shared by its MXUs; a word of two 16-bit rows a cycle, and four int8 rows.
 struct Shape {
-  static constexpr uint32_t REGISTERS = 2;
-  static constexpr uint64_t SLOTS = 2;
-  static constexpr bool WORD_A_CYCLE = true;
-  static constexpr uint32_t INT8_MACS = 2;
+  static constexpr uint32_t REGISTERS    = 2;
+  static constexpr uint64_t SLOTS        = 2;
+  static constexpr bool     WORD_A_CYCLE = true;
+  static constexpr uint32_t INT8_MACS    = 2;
 };
 
-class Tpuv6e final : public tpu::Coprocessor {
+class Tpuv6e final : public cp::Model {
  public:
-  const char *name() const override { return "tpuv6e"; }
+  Tpuv6e() : cp::Model("tpuv6e") {}
 
  private:
-  tpu::Sfu sfu_{*this, "TPUV6E_SFU"};
-  tpu::Misc misc_{*this, "TPUV6E_MISC"};
-  tpu::Xlu xlu_{*this, "TPUV6E_XLU"};
+  tpu::Sfu        sfu_{*this, "TPUV6E_SFU"};
+  tpu::Misc       misc_{*this, "TPUV6E_MISC"};
+  tpu::Xlu        xlu_{*this, "TPUV6E_XLU"};
   tpu::Mxu<Shape> mxu_{*this, "TPUV6E_MXU"};
 };
 
 }
 
-VCIX_CP_REGISTER(Tpuv6e)
+CP_REGISTER_MODEL(Tpuv6e)

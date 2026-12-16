@@ -51,7 +51,7 @@ refused() {
 
 echo "-- the matrix unit, checked against a formula"
 formula mxu-4 tpuv3 "$MACHINE/machine.yml" mxu-4 \
-  "4 lanes, an array of 4 x 4: an operand one register, words of singles, int8 (popped as int32) and bfloat16, weights staged and latched"
+  "4 lanes, an array of 4 x 4: an operand one register, words of int8 (popped as int32) and bfloat16, weights staged and latched"
 formula mxu-8 tpuv3 "$OUT/machine-8.yml" mxu-8 "8 lanes, an array of 8 x 8"
 
 echo "-- libtpuv6e.so with tpu_mxu_bound_to_lanes: 1, an array of lanes x lanes: the same program, the same results"
@@ -64,6 +64,10 @@ echo "-- what the matrix unit does not carry out"
 refused prep tpuv3 "$MACHINE/machine.yml" prep "tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half"
 refused push2 tpuv3 "$MACHINE/machine.yml" push2 "tpu: vmatpush: [4:3] 2 names a second half of the depth, which an array of lanes x lanes has not"
 refused pop-upper tpuv3 "$MACHINE/machine.yml" pop-upper "tpu: vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not"
+for what in prep:vmatprep push:vmatpush matmul:vmatmul; do
+  refused "singles-${what%%:*}" tpuv3 "$MACHINE/machine.yml" "singles-${what%%:*}" \
+    "tpu: ${what##*:}: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
+done
 refused tpuv6e-bound-prep tpuv6e "$OUT/machine-bound.yml" prep \
   "tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half"
 

@@ -1,322 +1,239 @@
-# msa-mxu: the multi-precision array and the matrix unit on the cycle()-function framework
+# Multi-precision array and matrix unit (`tpu::Msa`, `tpu::Mxu<Shape>`)
 
-Labels:
-- **FACT**: read in the repo (`file:line`, branch `cp-component`), or measured with the throwaway build described in
-  "Verification".
-- **DERIVED**: a cycle number computed by a throwaway in-order driver of the new design. It is not a gem5 run. The
-  same driver reproduces every cycle value the current code pins in the tests (see "Verification").
-- **OPINION**: a design choice or a judgement.
+Two units of the tpu example, both `cp::Unit`s whose `cycle()` carries out the head of `insns()` and moves rows through
+queues and a pipeline. Spike and QEMU also get the values (`functional()`); gem5 gets the timing.
+Both use SiFive VCIX custom-2 encodings (see SiFive's VCIX specification for the `sf.vc.*` forms).
 
-## 1. Files
+- `tpu::Msa` (`examples/tpu/msa.hpp`, unit `MSA`) is in `libtpu.so`, beside `Systolic` (`examples/tpu/tpu.cc:13-22`).
+- `tpu::Mxu<Shape>` (`examples/tpu/mxu.hpp`) is in `libtpuv3.so` as `TPUV3_MXU` and in `libtpuv6e.so` as `TPUV6E_MXU`
+  (`examples/tpuv3/tpuv3.cc`, `examples/tpuv6e/tpuv6e.cc`). The two models hold the same `Sfu`, `Misc`, `Xlu` and the
+  `Mxu`; they differ in `Shape`.
 
-| file | state |
+Framework terms used here (`docs/design/ENGINE.md`): `insns()` and visibility, §3; `Port`, `Queue`, `Pipeline`, §4;
+statistics, §6.
+
+## 1. MSA
+
+### Instructions and keys
+
+| name | match | mask |
+|---|---|---|
+| `msa push` | `0x2A00305B` | `0xFE00707F` |
+| `msa pop` | `0x0C00305B` | `0xFE00707F` |
+
+(`examples/tpu/msa.hpp:27-29`). One push serves both operands; its `rs1` field is `[4]` weights (1) or inputs (0),
+`[3:2]` shift, `[1:0]` format: 0 one single, 1 two halves, 2 four E4M3, 3 four E5M2 a 32-bit word (`:93-95`, `:254-258`).
+
+Keys (`:38-53`): `vpu_num_lanes` (default 128, under 1 refused) and `tpu_systolic_queue_entries` (256, outside
+1..UINT32_MAX refused), which sizes the input and the output queue. The array has `2 x lanes - 1` stages and an interval
+of 1. The pop width is the queue size.
+
+### Structure and timing
+
+```
+ issue --> insns() (2, 1 a cycle) --head, one a cycle--> weight push: the matrix (plain members)
+                                                         input push: vl rows --> input_queue --> array --> output_queue
+                                                         pop <-- vl rows <-----------------------------------------+
+```
+
+Blocks: `insns()`, widths `pop`, queues `input_queue` and `output_queue`, pipeline `array` (`:278-286`).
+
+`cycle()` (`:62-74`), in order:
+
+1. The array's finished head moves to the output queue if it has room.
+2. The input queue's visible head enters the array if the array takes it; `rows` counts it.
+3. The head of `insns()` is carried out whole, at most one instruction a cycle (`start`, `:120-170`).
+4. `rows_in_flight` adds the array's size.
+
+Carrying out:
+
+- **Weight push.** Updates the matrix and `format_`; takes no row. Completes in the cycle. A different format or shift
+  empties the matrix (`:174-203`).
+- **Input push.** Waits until `input_.available() >= vl`, then puts all `vl` rows in at once; Spike computes each row's
+  output as it enters, with the matrix then held (`input()`, `:207-232`). Completes in the cycle.
+- **Pop.** Waits until `output_.length() >= vl` and the pop width has `vl`; then takes `vl` rows at once into elements of
+  `vd` (singles, halves, or 8-bit floats, E5M2 when the field's `[1:0]` is 3, round to nearest even; `:236-252`).
+- **Faults** at the head, in this order (`refusal()`, `:96-115`, and `:130-135`):
+  `msa push: its elements are words of 32 bits, not of %u`; for a weight push, `msa push: no column is left of %u when
+  shifted by %u`; for an input push whose packing differs from the held format's, `msa push: inputs of %u to a word,
+  weights of %u`; for a pop that asks more rows than the output queue holds while the input queue is empty and the array
+  idle, `msa pop: %u elements asked, %llu computed`.
+
+Latency, nothing ahead: an input push carried out at c puts row k in the input queue at c + 1; it enters the array at
+c + 1 + k, finishes `2 x lanes - 1` cycles later and is visible in the output queue a cycle after that. At 4 lanes a pop
+of 4 issued the cycle after its push commits 12 cycles after its issue (`tests/tpu/run.sh:99-107`, `tests/tpu/msa.S`).
+The array stops only while its finished head cannot enter a full output queue (the `Pipeline` rule); a pop that waits
+blocks the instructions behind it, and `insns()` takes one more (`tests/tpu/ports.cc:340`, `:361`, `:396`).
+
+Counters: `cp.MSA.rows` (capacity 1) counts rows entering the array; `cp.MSA.rows_in_flight` sums the array's rows over
+cycles (`:278-279`, `:73`). With the commit counts `cp.committed.msa_push` and `cp.committed.msa_pop`. A weight push
+adds no row (`tests/tpu/ports.cc:214-224`).
+
+## 2. MXU
+
+### Shape and keys
+
+An array is `tpu_mxu_registers x lanes` columns by as many depths; an operand is that many registers. With two
+registers an operand is an upper half, brought by `vmatprep` and held, and a lower half, brought by the `vmatpush` or
+`vmatmul` that takes the held one. With one register (the v3, or `tpu_mxu_bound_to_lanes: 1`) there is no `vmatprep`.
+
+`Shape` (`examples/tpuv3/tpuv3.cc:19-24`, `examples/tpuv6e/tpuv6e.cc:18-23`):
+
+| | REGISTERS | SLOTS | WORD_A_CYCLE | INT8_MACS |
+|---|---|---|---|---|
+| v3 | 1 | 1 | false | 1 |
+| v6e | 2 | 2 | true | 2 |
+
+The v3's SLOTS and INT8_MACS are placeholders (no source gives the v3 either; `examples/tpuv3/tpuv3.cc:1-6`). The v3's
+second MXU is TOGSim's array split, so `tpu_mxu_units` stays 1.
+
+Keys (`examples/tpu/mxu.hpp:81-156`); each outside its range is a `ParamError`:
+
+| key | default | range, effect |
+|---|---|---|
+| `vpu_num_lanes` | 128 | at least 1 |
+| `tpu_mxu_queue_entries` | 256 | at least 4 ("a word of four rows needs 4"); capacity, in rows, of each input and output queue |
+| `tpu_mxu_units` | 1 | 1 to 16, the arrays `rd[3:0]` can name |
+| `tpu_mxu_bound_to_lanes` | 0 | 0, or 1: an array of lanes x lanes (one register) |
+| `tpu_mxu_registers` | Shape (1 when bound) | 1 or 2; not 2 when bound |
+| `tpu_mxu_issue_slots` | Shape SLOTS | at least 1 |
+| `tpu_mxu_word_a_cycle` | Shape | 0 a row a cycle, 1 a word a cycle |
+| `tpu_mxu_int8_macs_per_pe` | Shape | 1 or 2 |
+| `tpu_mxu_delay_cycles` | `2 x registers x lanes - 1` | line length, at least 1 |
+
+### Instructions
+
+The `rs1` field `[4:0]` and the array number (`rd[3:0]`, or `rs2` for `vpop`, `array_of`, `:72-74`) (`:56-64`):
+
+| instruction | match | what it does |
+|---|---|---|
+| `vmatprep` | `0x2A00305B` | holds the upper half of an operand: `[2]` 0 weights, 1 inputs. Nothing enters the array. |
+| `vmatpush` | `0x2600305B` | stages one weight per row in every column, in the half of the depth `[4:3]` names (1 first, 2 second); clears the held weights' half. |
+| `vmatmul` | `0x2200305B` | with `[2]` set first makes the staged weights active; then puts `vl x rows_in_word` input rows in the input queue; clears the held inputs' half. |
+| `vpop` | `0x0800305B` | takes `vl` rows of the lower (`[2]` 0) or upper (1) half of the columns into `vd`; `[3]` adds the next array's row; format 0 writes singles, 1 int32. |
+
+(mask `0xFE00707F`, `:199-203`). `[1:0]` is the format of a word: 1 four int8, 2 four 8-bit floats (E5M2 when
+`rd[4]` is set, else E4M3), 3 two bfloat16; `rows_in_word` is 4, 4, 2 (`:66-70`). Format 0, a single, is no operand format
+(the matrix unit takes no fp32): a `vmatprep`, `vmatpush` or `vmatmul` of it faults. A `vpop`'s format is another field: 0 writes
+singles, 1 int32. A word is 32 bits.
+
+### Structure
+
+```
+ issue --> insns() (2W, W a cycle; W = SLOTS + arrays) --heads in program order-->
+   vmatprep / vmatpush: the array's state and values only
+   vmatmul: vl x rows_in_word rows --> array<i>_input --one word a cycle--> array<i>_line --> array<i>_lower, array<i>_upper
+   vpop: vl rows <-- one of the output queues
+```
+
+Blocks (`:252-327`, `:719-727`): per unit the widths `input`, `issue`, `pop`; per array `weight_issue`, `input_issue`,
+`pop_issue` (width 1 each), the queues `array<i>_input`, `array<i>_lower`, `array<i>_upper`, and the pipeline
+`array<i>_line` (`delay` stages, interval 1). With one register the single output queue is `array<i>_output`, and there is
+no upper queue. No block is a statistic.
+
+### `cycle()` (`:168-178`)
+
+1. Each array flows (`Array::flow`, `:285-311`):
+   - The line's finished word leaves into **every** output queue of its array if each has room for all of its rows
+     (`available() >= rows`). Every row goes to both halves' queues, and a `vpop` takes from one; so a program that
+     never pops the other half fills it and stops the line.
+   - Then the input queue's next word, if the line takes it and the shared `input` width has room for its rows, enters
+     the line; `rows` counts `min(word rows, 2 or 1)`.
+2. The head of `insns()` is carried out, and the next, in program order, until one cannot: `while (insns().length() &&
+   start(insns().front()))`. So several instructions complete in one cycle.
+3. `rows_in_flight` adds the rows in all lines; `active_cycles` adds 1 if any line holds a row.
+
+### Carrying out an instruction (`start`, `:486-560`)
+
+First `can_start()` runs the checks below. A failed check with a reason is a fault; a failed check with no reason (a
+`vmatprep` whose operand's half is held) makes the instruction wait.
+
+- **`vpop`.** Waits for `out.length() >= vl` (and the next array's with `[3]`), `pop` width of `vl` rows, and each array's
+  `pop_issue`. Completes in the cycle. If its queue holds fewer than `vl` rows while the array's input queue is empty and its
+  line idle (nothing behind can add rows) it faults `vpop: %u rows asked of the %s half, %zu computed`. A row of the wrong
+  kind faults `vpop: format %u writes %s, and its row %u is of %s inputs`.
+- **`vmatprep`, `vmatpush`.** Take one MXU `issue` slot and the array's `weight_issue` (`vmatpush`, weights' `vmatprep`) or
+  `input_issue` (inputs' `vmatprep`), and complete in the cycle. A `vmatpush` keeps the weights staged; none enter the
+  array.
+- **`vmatmul`.** Takes an `issue` slot and the array's `input_issue`, waits until `input.available() >= vl x rows_in_word`,
+  puts all its rows in the input queue, the first of each entry tagged with the entry's rows (`rows_a_cycle`, `:354-359`):
+  a word under `tpu_mxu_word_a_cycle`, else one row; int8 `tpu_mxu_int8_macs_per_pe` times a 16-bit entry. Completes in the
+  cycle. Spike makes the outputs of all its rows when it is carried out, after the latch.
+
+Checks, in order (`can_start()`, `:390-481`):
+
+1. the array is named: `%s: array %u, and the machine has %zu (tpu_mxu_units)`;
+2. a `vpop`: a 32-bit element of format 0 or 1; `[3]` needs a next array; `[2]` needs two registers (messages at `:406-418`);
+3. a `vmatprep`, `vmatpush` or `vmatmul` of format 0 faults: `%s: format 0 (singles) is not an operand format; the matrix unit
+   takes int8, 8-bit floats and bfloat16`;
+4. a `vmatprep` whose operand's half is held waits; a `vmatprep` with one register faults; the element width is 32 bits;
+   `rd[4]` (E5M2) needs format 2 (`:422-436`);
+5. a `vmatpush`'s `[4:3]` is 1, or 2 with two registers (not 0, not 3: `vmatpush3` is not modelled) (`:441-452`);
+6. with two registers a `vmatpush` or `vmatmul` needs its operand's held half, of the same rows and the same kind
+   (`:454-464`);
+7. a `vmatmul` that latches needs a pushed weight; one that does not needs a latched one; its inputs' int8-ness must equal
+   the weights' (`:469-480`).
+
+The checks run at the head because the instructions ahead have changed the array's state by then; `valid()` is flow
+control only, so a wrong program is accepted and faulted when it reaches the head (`include/cp/unit.hpp:39-41`). Spike
+exits 1 as the instruction's `execute` returns, gem5 as it commits (`include/cp/unit.hpp:56-61`, `src/cp.cc:459-466`).
+A wait nothing can end on Spike reports `cp: <instruction> waits, and nothing in its unit moves any more`
+(`src/cp.cc:233-248`); for example a second `vmatprep` of a held operand.
+
+### Slots and ports
+
+- The MXU `issue` width is `SLOTS` (or `tpu_mxu_issue_slots`), shared by the arrays: `vmatprep`, `vmatpush` and `vmatmul`
+  spend one each; `vpop` does not.
+- Each array takes in a cycle one weights' instruction, one inputs' instruction and one `vpop` (`weight_issue`,
+  `input_issue`, `pop_issue`); a `vpop` with `[3]` spends the next array's `pop_issue` too.
+- The `pop` width is the queue size, shared by all arrays: rows popped a cycle.
+- The `input` width, widest word times the arrays, is shared by the arrays' lines (`:140-146`, `:299`); each line takes one
+  word a cycle.
+- `insns()` is `2W` deep and takes `W = SLOTS + arrays` a cycle, the most that can be carried out in one (`:140`), so
+  acceptance does not depend on the CPU's issue width beyond W (`tests/tpuv3/run.sh:144`).
+
+### Latency, nothing ahead
+
+A `vmatmul` carried out at c puts its rows in the queue at c + 1; word k enters the line at c + 1 + k and is visible in
+both output queues from c + k + D + 2 (D = the line's `delay`). At 4 lanes: v3 (D 7, a row a cycle) pops 4 rows at c + 12,
+that is 13 cycles after the pop's issue in `tests/tpuv3/mxu.S`; v6e (D 15, two rows a word) pops 4 rows (two words) at
+c + 18 (`tests/tpuv3/run.sh:51-54`, `tests/tpuv6e/run.sh:64-67`). At 128 lanes D is 255 (v3) and the first pop commits 261
+cycles after its issue (`tests/tpuv3/run.sh:73`).
+
+### Counters
+
+Group `cp`: `cp.<UNIT>.rows`, `.rows_in_flight`, `.active_cycles`, with `<UNIT>` `TPUV3_MXU` or `TPUV6E_MXU`, and the commit
+counts `cp.committed.vmatprep`, `vmatpush`, `vmatmul`, `vpop` (`include/cp/instance.hpp:205-266`, `docs/design/ENGINE.md`
+§6; gem5 `src/cpu/minor/coprocessor_model.cc:44-91`).
+
+| counter | capacity | counts |
+|---|---|---|
+| `rows` | `(WORD_A_CYCLE ? 2 : 1) x arrays` | rows entering the lines, a word counted as at most 2 (`:146`, `:304`) |
+| `rows_in_flight` | none | rows in the lines, summed over cycles; each adds `delay` |
+| `active_cycles` | none | cycles some line holds a row |
+
+Rows over capacity is the number of cycles the lines took entries, whatever the format. Pinned:
+
+| run | rows / rows_in_flight / active_cycles |
 |---|---|
-| `units/examples/tpu/mxu.hpp` | rewritten: 362 lines (294 today) |
-| `units/examples/tpu/msa.hpp` | rewritten: 199 lines (145 today) |
-| `units/examples/tpuv3/tpuv3.cc`, `units/examples/tpuv6e/tpuv6e.cc` | **byte-for-byte unchanged** (FACT, `cmp`): they only hold components and a `Shape`, and use no engine API |
-| `examples/tpuv3/gem5/*.py`, `examples/tpuv6e/gem5/*.py` | unchanged: they use no engine API |
-| `examples/tpuv3/README.md`, `examples/tpuv6e/README.md` | **not rewritten here**. §9 lists the sections that change. |
-| `check-msa-mxu/` (next to `units/`) | the throwaway checks: `harness.cc`, `squash.cc`, `ports_msa.cc`, `liststats.cc`; rebuilt against the revised design headers in `verify/mm/` (all numbers below are from that rebuild) |
+| v3 `mxu.S`, 4 lanes | 8 / 56 / 14 (`tests/tpuv3/run.sh:54`) |
+| v3 `mxu_int8.S`, queues of 16 | 16 / 112 / 22 (`:68`) |
+| v6e `mxu.S` | 8 / 120 / 18 (`tests/tpuv6e/run.sh:67`) |
+| v6e `mxu_int8.S`, `int8_macs` 2 and 1 | 8 / 240 / 18 and 16 / 240 / 22 (`:74`, `:79`) |
+| v6e `mxu_arrays.S`, 2 arrays | 16 / 240 (`:107`) |
 
-Both headers include `machine.hpp`. They use the new `tpu::Component`, whose
-`trace_queues(const vcix_insn &)` is declared in `units/examples/tpu/machine.hpp`, written by the
-machine design. The repo's Msa is a plain `cp::Component` (FACT `examples/tpu/msa.hpp:17`). In this design it
-becomes a `tpu::Component`, so the machine's one-pipeline fallback can go (ENGINE §7).
+The list and order are pinned by `tests/tpuv3/ports.cc:43-45` and `tests/tpuv6e/ports.cc:43-45`.
 
-## 2. Design choices (OPINION, each needed to keep a behaviour)
+`trace_queues` prints `, array i` (several arrays only), `, input queue N` and the output queue or `, output queues L and U`,
+each the rows held, visible or not, as the instruction entered `insns()` (`:181-197`).
 
-1. **Instructions are carried out at the head of `insns()`, in program order, each one whole in one cycle.** This
-   is today's "every step at issue", moved from `push(t)` to `tick(t+1)`:
-   - a `vmatmul` or an msa input push puts all its rows in the input queue at once;
-   - a `vpop` or an msa pop takes all its `vl` rows at once.
+## 3. Why it is built this way
 
-   The head waits, and blocks everything behind it, until its slots, its rows and its room allow it.
-   - Today such an instruction was refused at `can_accept`, which blocked the in-order CPU (FACT
-     `vcix_cp.hpp:726-741`). So the net order is the same.
-   - Several heads can go in one cycle, as far as the ports allow. For example, on the v6e a vmatpush and the
-     inputs' vmatprep go in one cycle.
-   - A later head sees the state an earlier head wrote in the same cycle: a vmatpush and a latching vmatmul can
-     go in one cycle.
-2. **Every check runs at the head.** One function per unit (`Mxu::carried(insn, why)`, `Msa::refusal(insn)`) holds
-   every check in today's order: fields and configuration (sew, format, array index, `[4:3]`, `[2]`, registers, the
-   msa column shift), then the array's state (held halves, held rows, pushed, latched, the msa's packing against
-   `format_`). The first that fails is a `fault(insn, message(...))` (signature `fault(insn, why, exit_code = 1)`) with
-   today's text: Spike exits 1 as the instruction's execute returns, gem5 as it commits. `valid()` is not overridden
-   (flow control only).
-
-   Why: a state check in `valid()` would read the state before the instructions ahead of it in `insns()` have
-   changed it, and a wrong program is not refused but faulted. A vmatprep whose operand's half is still held is not
-   a fault: it waits, and the framework's generic message follows (as today).
-3. **`insns()` depth and per-cycle limit** (`Queue::configure(2W, W)` sustains exactly W a cycle, ENGINE §3).
-   - MSA: the default `(2, 1)`, what its `issue` port (1 a cycle) allows.
-   - MXU: `(2 (SLOTS + units), SLOTS + units)`, W the most it can carry out in a cycle (SLOTS MXU slots plus one
-     vpop per array).
-   - Consequence: acceptance no longer depends on the CPU's issue width beyond W: FACT (driver) the tpuv3 `mxu`
-     issue lines are the same at CPU width 2 and 12 (§7, `machine-mxu`).
-4. **Lines.**
-   - MXU: `pop` the finished word only when every output queue of its array has `available() >= its rows`. This is
-     exactly today's `Stall::WHEN_HEAD_BLOCKED` (FACT `vcix_cp.hpp:392`), so the MinorFU rule matches the MXU.
-   - MSA: `pop` only when `!output_.full()`. Today it is `WHEN_OUTPUT_FULL` (FACT `msa.hpp:38`,
-     `vcix_cp.hpp:392`): the array stops whenever the output queue is full, even if its head is not finished.
-     DESIGN.md §8 decision 1 (final) adds no `Pipeline::hold`: the MSA takes the MinorFU rule. No test pins MSA's
-     full-queue timing exactly. `more_pushed(MSA)` still passes, stopping after 11 rounds instead of 10 (DERIVED).
-5. **Values** are computed where today computes them. An entering row's outputs are made when the row is pushed into
-   the input queue (FACT `mxu.hpp:154-155`, `msa.hpp:56`), now inside `values()`. A latch is applied before the
-   vmatmul's rows (FACT: `on_issue` runs inside the handler, before `Instr::issue` moves the rows,
-   `vcix_cp.hpp:630-637, 750-753`).
-
-## 3. Block diagrams
-
-### MSA (`tpu::Msa`, unit `MSA`)
-
-```
- gem5 issue / Spike execute
-            |
-            v
-   +------------------+
-   | insns() (2, 1)   |  Queue<Insn>                                   no statistic
-   +------------------+
-            | head, at most 1 a cycle (port issue, 1)
-   +--------+-------------------------+---------------------------+
-   | weight push                      | input push                | pop
-   v                                  v                           ^
- weights_, format_            +----------------+                  |
- (plain members)              | input_         |  Queue<Row>      |
-                              | queue_entries  |  vl rows at once |
-                              +----------------+                  |
-                                      | 1 row a cycle; counter MSA.rows (capacity 1)
-                                      v                           |
-                              +----------------+                  |
-                              | array_         |  Pipeline<Row>   |   counter MSA.rows_in_flight
-                              | 2*lanes-1      |  interval 1      |
-                              +----------------+                  |
-                                      | taken while output_ not full
-                                      v                           |
-                              +----------------+                  |
-                              | output_        |  Queue<Row> -----+   vl rows at once, port pop (entries a cycle)
-                              | queue_entries  |
-                              +----------------+
-```
-
-### MXU (`tpu::Mxu<Shape>`, unit `TPUV3_MXU` / `TPUV6E_MXU`), arrays i = 0 .. tpu_mxu_units-1
-
-```
- gem5 issue / Spike execute
-            |
-            v
-   +--------------------------------+
-   | insns() (2W, W), W=SLOTS+units |  Queue<Insn>, program order          no statistic
-   +--------------------------------+
-            | heads in order; shared port issue = SLOTS (vmatprep, vmatpush, vmatmul)
-            | per array: port weight_issue (prep W, push), input_issue (prep I, matmul), pop_issue (vpop), 1 each
-            |
-   vmatprep / vmatpush: array i's State and Values only (nothing enters the array)
-   vmatmul: vl*rows_in_word rows at once into array i's input queue
-            |
-   +--------v---------------------------------- array i ----------------------------------+
-   |  +--------------------+   1 word a cycle    +------------------+  word taken when   |
-   |  | array<i>_input     |-------------------->| array<i>_line    |  every output has  |
-   |  | Queue<Input>, rows |   shared port input | Pipeline<Word>   |  room for its rows |
-   |  | queue_entries      |   (PER_CYCLE*units, | delay_cycles,    |----------+         |
-   |  +--------------------+   counter rows)     | interval 1       |          |         |
-   |                                             +------------------+          v         |
-   |                     +---------------------------+   +---------------------------+   |
-   |                     | array<i>_lower (or _output)|  | array<i>_upper (2 regs)   |   |
-   |                     | Queue<Row>, queue_entries |   | Queue<Row>, queue_entries |   |
-   |                     +---------------------------+   +---------------------------+   |
-   +----------------------------------|-------------------------------|------------------+
-                                      +---------- vpop [2] picks -----+
-                                                   | vl rows at once, shared port pop (queue_entries a cycle)
-                                                   v
-                                                vd (Spike)
-```
-
-On a bound or v3 array (one register an operand) there is one output queue, named `array<i>_output`.
-
-## 4. Per instruction: its path through the blocks
-
-All instructions enter `insns()` at gem5's issue and are at most seen by `tick(t+1)`.
-
-| instruction | at the head of `insns()` (in `cycle`) | completes |
-|---|---|---|
-| **msa push, weights** (`[4]`) | needs `issue` room. Spends `issue` and `weight_push`. Spike: the columns shift in, emptied when the format or shift changes. `format_ = [1:0]`. | the same cycle |
-| **msa push, inputs** | needs `issue` room, the HEAD check (inputs pack as the weights do), and `input_.available() >= vl`. Pushes `vl` rows; Spike: each row's outputs made now. | the same cycle. The rows then go input_ → array_ (1 a cycle, `MSA.input` port) → output_ |
-| **msa pop** | needs `issue` room, `output_.length() >= vl` and `pop` room `>= vl`. Pops `vl` rows; Spike: narrowed into vd. | the same cycle |
-| **vmatprep** | needs an MXU slot, its operand's slot, and the HEAD check `!held[operand]`. Sets held and rows. Spike: keeps the upper half. | the same cycle |
-| **vmatpush** | needs an MXU slot, `weight_issue`, and HEAD: a held half of equal rows (2 registers). Spike: stages the weights. Clears held, sets pushed. | the same cycle |
-| **vmatmul** | needs an MXU slot, `input_issue`, HEAD (held half, rows, pushed or latched), and `input.available() >= vl*rows_in_word`. Spike: latch first. Pushes its rows, a word's first row tagged with its row count; Spike: outputs made now. Clears held, sets latched on a latch. | the same cycle. Then each array's `flow()`: one word a cycle into the line (spending its rows at `<C>.input`), and after `tpu_mxu_delay_cycles` into both outputs |
-| **vpop** | needs `pop_issue`, `out(half).length() >= vl` and `pop` room `>= vl`. Pops `vl` rows; Spike: columns `[half*lanes, +lanes)` to vd. | the same cycle |
-
-Latency from issue at t, with nothing ahead (DERIVED):
-- a one-step instruction completes at t+1, as the framework's Misc does;
-- an entering row is first poppable at (cycle the vmatmul is carried out) + 1 + (its word's place in line) + delay + 1.
-  The first +1 is the input queue's stamp, the last +1 the output queue's.
-
-**Faults (Spike as execute returns, gem5 as the instruction commits).**
-1. The first failing field or state check, exactly today's text and order. A vmatprep whose operand's half is still
-   held is no fault, as today (FACT `mxu.hpp:97`, `require` without a reason): it waits, and the framework's generic
-   message follows.
-2. A vpop or msa pop asking more rows than its output queue holds while its array is idle (input queue empty and
-   line idle: nothing behind it can add rows) faults with `… rows asked … computed` and the rows its output queue
-   holds. That is today's "receive from a drained pipeline" (FACT `vcix_cp.hpp:1002, 1058-1069`). A pop whose rows
-   are still in flight waits.
-3. Otherwise nothing faults, and the generic `vcix_cp: X waits, …` message follows. Example: a vpop of more than
-   the queue holds, whose line stalls; a vmatmul of more rows than the input queue has entries.
-
-## 5. Kept behaviours
-
-- **Config keys and their meaning:** `vpu_num_lanes`, `tpu_mxu_queue_entries`, `tpu_mxu_delay_cycles`,
-  `tpu_mxu_units`, `tpu_mxu_bound_to_lanes`, `tpu_systolic_queue_entries`. Each has the same check and the same
-  `ConfigError` text (FACT: copied from `mxu.hpp:45-59`, `msa.hpp:33-37`). The queue key sizes the input queue
-  and each output queue in rows, as today's slots did.
-- **Encodings and names:** unchanged.
-- **Spike values:** identical. FACT, by register-file hash, old model vs new on the same programs: tpuv3 mxu.S and
-  mxu_rate.S; tpuv6e mxu.S and mxu_rate.S; mxu_arrays.S on two arrays; the bound v6e on mxu.S; and an msa program
-  of all four formats, every pop width and a shift. 7 of 7 are the same.
-- **Refusal messages:** every message below, with exit 1. The stderr of old and new is byte-identical over 22
-  refusal programs (FACT, harness). The programs follow `tests/tpuv6e/functional/mxu.c:120-160`,
-  `tests/tpuv3/functional/run.sh:65-69` and `tests/tpu/functional/refused.c:52-56`.
-
-| message | grepped at | new producer |
-|---|---|---|
-| `tpu: vpop: 1 rows asked of the upper half, 0 computed` | tpuv6e/functional/run.sh:47 | `fault`, idle array |
-| `tpu: vmatmul: no vmatprep of its upper half came before it` | :48 | `carried`, `fault` |
-| `tpu: vmatpush: no vmatprep of its upper half came before it` | :49 | `carried`, `fault` |
-| `tpu: vmatpush: 1 rows, and the vmatprep before it held 2` | :50 | `carried`, `fault` |
-| `tpu: vmatmul: no weight was pushed before it` | :51 | `carried`, `fault` |
-| `tpu: vmatmul: no weights were latched before it, and it does not latch` | :52 | `carried`, `fault` |
-| `tpu: vmatpush: field 3 names no half of the depth: [4:3] is 1 or 2` | :53 | `carried`, `fault` |
-| `tpu: vmatpush: [4:3] 3 is the v6e's vmatpush3, which is not modelled` | :54 | `carried`, `fault` |
-| `vcix_cp: vmatprep waits, and nothing in its unit moves any more` | :55, :56 | framework: the held vmatprep waits, no fault |
-| `tpu: vmatprep: format 2 names nothing a word holds` | :57 | `carried`, `fault` |
-| `tpu: vmatpush: its elements are words of 32 bits, not of 16` | :58 | `carried`, `fault` |
-| `tpu: vpop: array 1, and the machine has 1 (tpu_mxu_units)` | :59 | `carried`, `fault` |
-| `tpu: vmatmul: array 2, and the machine has 2 (tpu_mxu_units)` | :66 | `carried`, `fault` |
-| `tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half` | tpuv3/functional/run.sh:65,68-69 | `carried`, `fault` |
-| `tpu: vmatpush: [4:3] 2 names a second half of the depth, which an array of lanes x lanes has not` | :66 | `carried`, `fault` |
-| `tpu: vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not` | :67 | `carried`, `fault` |
-| `tpu: msa pop: 8 elements asked, 3 computed` | tpu/functional/run.sh:163 | `fault`, idle array |
-| `tpu: msa push: its elements are words of 32 bits, not of 16` | :164 | `carried`, `fault` |
-| `tpuv3: machine description: tpu_mxu_queue_entries: '1' is not a queue size: a word of two rows needs 2` | tpuv3/run.sh:145-146 | `configure`, unchanged |
-| `tpuv6e: machine description: tpu_mxu_bound_to_lanes: '2' is not 0 …` | tpuv3/run.sh:92 | `configure`, unchanged |
-
-- **Trace:** `trace_queues` prints the same fields: `, array i` (several arrays only), then `, input queue N, output
-  queue M` or `, output queues L and U`. N, L and U are now `Queue::size()`: the rows held after `cycle()`. An
-  issue line therefore shows the queues when the instruction entered `insns()`, not when it is carried out.
-- **Squash:** FACT (`check-msa-mxu/squash.cc`). The MXU of two arrays (blocks inside `std::optional<Array>`)
-  takes a wrong-path vmatmul issued at 6 and squashed at 9. It ends with every statistic and every commit cycle
-  of the run without it. The timing harness also issues through `cp::Instance`, which copies the model at every
-  issue.
-
-## 6. Statistics
-
-**Counters** (a component's statistics; its ports, queues and lines are none):
-
-| component | counters | read as |
-|---|---|---|
-| `TPUV3_MXU`, `TPUV6E_MXU` | `rows` (capacity `(word_a_cycle ? 2 : 1) * units`), `rows_in_flight`, `active_cycles` | rows into the lines; rows in the lines summed per cycle; cycles some line holds a row |
-| `MSA` | `rows` (capacity 1), `rows_in_flight` | rows into the array; rows in the array summed per cycle |
-
-`rows_in_flight` adds the rows in the lines after the cycle's pop and push, which counts a row on its `delay`
-cycles. `rows / capacity` is the pure streaming time; `active_cycles` adds the line's head and tail. The MXU keeps
-its `input` port: it is what limits the rows a cycle over all arrays.
-
-| run (driver through the C table) | rows / rows_in_flight / active_cycles |
-|---|---|
-| tpuv3 `mxu.S`, `TPUV3_MXU` (capacity 1) | 8 / 56 / 14 |
-| tpuv6e `mxu.S`, `TPUV6E_MXU` (capacity 2) | 8 / 120 / 18 |
-| bound v6e on tpuv3 `mxu.S` (capacity 2) | 8 / 56 / 10 |
-| `mxu_arrays.S`, 2 units (capacity 4) | 16 / 240 / – |
-| tpu `msa.S`, `MSA` (capacity 1) | 4 / 28 / – |
-
-As gem5 prints them in `stats.txt` for tpuv3 `mxu.S` on 4 lanes, queues of 8 (gem5 prefixes each line with
-`system.cpu.executeFuncUnits.funcUnits<N>.`):
-
-```
-vcix.TPUV3_MXU.active_cycles                14
-vcix.TPUV3_MXU.rows                          8   # rows, at most 1 a cycle
-vcix.TPUV3_MXU.rows_in_flight               56
-```
-
-## 7. Tests: old cycles, new cycles
-
-The driver (`verify/mm/harness`) issues in order, up to `executeIssueLimit` a cycle: 2 on gem5_se.py (MinorCPU's
-default, FACT gem5 `BaseMinorCPU.py:409-410`) and 12 on the tpuv3/tpuv6e machines (FACT
-`examples/tpu/gem5/vpu_config.py:294`), and commits in order in the cycle `ready()` is true. Built against today's
-code it reproduces every "old" value below (FACT: `check-msa-mxu/old.out` through the tests' own `issues`/`said`
-rules, `verify/pins.py`). The "new" values are DERIVED by the same driver on the new code, not run on gem5.
-
-`issues` is `tests/tpuv3/run.sh:25-28`'s format `name:cycles-after-last:input/output` (lines that are not "the
-first"). "lines k of n" is the tests' `said` count.
-
-| test | old | new (derived) | why |
-|---|---|---|---|
-| tpuv3/run.sh:43-47 `tpuv3_ports`, tpuv6e/run.sh:44-48 | exit 0, 1 passed | exit 0, 1 passed | each component's counters (§6) |
-| tpuv3/run.sh:59 `mxu` | `vmatmul:1:0/0 vpop:11:0/4 vpop:4:0/4` | `vmatmul:0:0/0 vpop:1:0/0 vpop:0:0/0` | the vpops are accepted at once and wait at the head; they commit 13 and 17 after their issues |
-| tpuv3/run.sh:53-54 counters | 8, 56 | **rows 8, rows_in_flight 56, active_cycles 14** | §6 |
-| tpuv3/run.sh:66 `mxu_rate` | `vmatmul:1:0/0 vmatmul:4:0/0 vpop:7:1/4 vpop:4:0/4 vpop:4:0/4` | `vmatmul:0:0/0 vmatmul:1:0/0 vpop:0:0/0 vpop:1:4/0 vpop:1:3/0` | the second vmatmul (8 rows) waits at the head for the singles to leave the queue of 8 (commits 6 after its issue); vpops commit 13, 17, 20 |
-| tpuv3/run.sh:70 `mxu_rate-16` (first two) | `vmatmul:1:0/0 vmatmul:1:3/0` | `vmatmul:0:0/0 vmatmul:1:0/0` | queues of 16 take both, one MXU slot a cycle |
-| tpuv3/run.sh:75 `lanes-128` | `vmatmul:1:0/0 vpop:259:0/4 vpop:4:0/4` | `vmatmul:0:0/0 vpop:1:0/0 vpop:0:0/0` | as `mxu`; vpops commit 261 and 265 after their issues |
-| tpuv3/run.sh:73-75 `tpuv6e-bound-4` | `vmatmul:0:0/0 vpop:9:0/4 vpop:2:0/4`; rows_in_flight 56 | `vmatmul:0:0/0 vpop:1:8/0 vpop:0:8/0`; **rows_in_flight 56, active_cycles 10** | 2 MXU slots; vpops commit 10 and 12 |
-| tpuv3/run.sh:86 `tpuv6e-bound-128` | `vmatmul:0:0/0 vpop:257:0/4 vpop:2:0/4` | `vmatmul:0:0/0 vpop:1:8/0 vpop:0:8/0` | vpops commit 258 and 260 |
-| tpuv3/run.sh:93 `lanes-8` / `bound-8` | `vmatmul:1:0/0 vpop:19:0/4 vpop:4:0/4, bound: trace same` | `vmatmul:0:0/0 vpop:1:0/0 vpop:0:0/0, bound: trace same` | FACT (driver): the two traces are identical |
-| tpuv3/run.sh:137 `machine-mxu` (12 wide) | `vmatmul:1:0/0 vpop:11:0/4 vpop:4:0/4`, equal to gem5_se's | `vmatmul:0:0/0 vpop:1:0/0 vpop:0:0/0`, **equal to gem5_se's** | the per-cycle limit (W = 2) binds before the CPU width: "the matrix unit's timing is the model's" still holds |
-| tpuv6e/run.sh:54 `mxu` pairs | lines 4 | **lines 1**: `vmatprep: the first …` / `vmatpush: 0 cycles …, 1 in flight, …` / `vmatprep: 1 cycles …, 1 in flight, …` / `vmatmul: 0 cycles …, 2 in flight, …` (all `input queue 0, output queues 0 and 0`) | the vmatpush is accepted beside its vmatprep and waits for the weights slot at the head |
-| tpuv6e/run.sh:60 `mxu` pops | lines 4 of 8 | **lines 0 of 8**: `vpop: 1 cycles …, 1 in flight, input queue 0` / `0 cycles …, 2 in flight, input queue 0` / `1 cycles …, 2 in flight, input queue 8` / `0 cycles …, 3 in flight, input queue 8` (`output queues 0 and 0`) | pops wait at the head; they commit 19, 20, 20, 21 after their issues |
-| tpuv6e/run.sh:66-67 counters | 8, 120 | **rows 8, rows_in_flight 120, active_cycles 18** | §6 |
-| tpuv6e/run.sh:69 `mxu_rate` input queues | `0 0 0 0 3 2 10 9 8 6 0 0 0 0 0 0` | `0 0 0 0 0 0 4 4 3 3 10 9 9 8 6 4` | rows enter the queue a cycle after the vmatmul's issue; vpops issue before their rows |
-| tpuv6e/run.sh:73 `mxu_rate` pops | `14:4/4 1:2/6 1:4/4 1:2/6 1:4/4 1:0/4` | `1:0/0 1:0/0 0:0/0 1:0/0 1:0/0 1:0/0` | all six vpops are accepted early (W = 3); they commit 18, 18, 19, 19, 19, 19 |
-| tpuv6e/run.sh:82-92 `mxu_arrays` | lines 8 of 12 | **lines 0 of 12** | both vmatmuls are accepted in one cycle (`1 cycles …, 1 in flight, array 0` / `0 cycles …, 2 in flight, array 1`); array 0's vpops commit 18, array 1's 19 |
-| tpuv6e/run.sh:98 `mxu_arrays-script` (12 wide) | lines 3 of 12 | **lines 0 of 12** | W = 4: the first cycle takes both arrays' vmatprep and vmatpush; two a cycle are still carried out over both arrays |
-| tpuv6e/run.sh:109 `mxu_slots`, gem5_se and machine | lines 2 of 14, both | **lines 0 of 14, both** | a vmatmul and a vpop still issue in one cycle (`vmatmul: 1 cycles …, 2 in flight, input queue 8` + `vpop: 0 cycles …, 3 in flight, input queue 8`); the vmatmul waits behind the vpop at the head (commit 18) |
-| tpuv6e/run.sh:118 `mxu_pops` | lines 2 of 10 | **lines 0 of 10** | both vpops issue in one cycle (`1 cycles …, 2 in flight, array 0` / `0 cycles …, 3 in flight, array 1`); they commit 21 and 22: array 1's a cycle behind, by the shared pop port |
-| tpu/run.sh:103 `msa` | lines 3 of 3 | **lines 2 of 3**: the pop line is `issue msa pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0` | the pop is accepted at once and waits at the head; it commits 12 after its issue, 13 after the input push's issue (old 12) |
-| tpu/ports.cc:214-224 msa stats | rows 3, commits 2, 1 | **rows 3, commits 2, 1** | driver polling `ready()` (ENGINE §8) |
-| tpu/ports.cc:380 `fewer_pushed(MSA)` | 100, 100 | **1, 1** | a pop is accepted and waits at the head; a second fits behind it |
-| tpu/ports.cc:382 `more_pushed(MSA)` | stops after 10, refused 1000 of 1000 | **stops after 11, refused 1000 of 1000** (PASS) | MinorFU take rule (choice 4) |
-| tpu/ports.cc:385 `interleaved(MSA, 56)` | 56 | **51** (last commit at 58) | waits moved from accept to the head |
-| tpu/functional, tpuv3/functional, tpuv6e/functional | PASS | PASS (FACT, driver on a fake Spike: the 36 value hashes and the stderr of 22 refusal programs equal today's code's) | values unchanged |
-
-## 8. What the framework header lacked (all now in it)
-
-1. `Queue::available()` (needed: a v6e word of two rows enters both output queues whole; a vmatmul or msa input push
-   fits whole in its input queue; FACT today's `vcix_cp.hpp:392, 735`).
-2. Interned block names in `Block`; run-time names such as `array<i>_input` are safe without care.
-3. The per-cycle accept limit (§2 choice 3).
-4. Nothing for the MXU line: its old stall rule is the MinorFU rule. The MSA's old "stop while the output queue is
-   full" is dropped by DESIGN.md §8 decision 1 (final: no `Pipeline::hold`); no test pins it.
-
-## 9. README sections that change (not rewritten here)
-
-- `examples/tpuv3/README.md`:
-  - `## The model's source` (54-102): the ports output and the unit list, per §6.
-  - `## A walk through tests/tpuv3/mxu.S` (271-347), `### Room in the input queue` (348-386) and
-    `### Lanes set the delay` (387-419): all cycle numbers, per §7.
-  - `:205` "the unit never takes it" stays true: the refusal is a field check.
-- `examples/tpuv6e/README.md`:
-  - `:18-19`: handler steps → `cycle()`.
-  - `### Timing` (437-654): issue slots act at the head; the stall quote `vcix_cp.hpp:391-393` → `Array::flow`;
-    every cycle walk per §7.
-  - `### What it refuses` (655-702): "gem5 never accepts the instruction" no longer holds: every refusal is accepted
-    and faults; gem5 prints it and exits 1 as it commits. The gem5 excerpt (8 issues, the fifth vpop never issues)
-    changes: the fifth vpop issues, and its commit ends the run with `tpu: vpop: 4 rows asked of the lower half, 0
-    computed` (FACT `verify/mm/extra`, `EXTRA=1`); regenerate the excerpt with `verify/mm/harness`.
-  - `### The code, for vmatmul` (703-738): replace the handler excerpt with `carried`/`carry_out`/`matmul`.
-
-## 10. Verification (FACT)
-
-Every check below runs with `-std=c++17 -Wall -Wextra -Werror`, against the revised design headers
-(`verify/inc/`). Nothing in the repo was edited.
-
-- `units/examples/tpu/{msa,mxu}.hpp` compile.
-- With the other units' new headers, `tpuv3.cc`, `tpuv6e.cc` and `tpu.cc` build as `.so`s, and `create` accepts
-  their stats lists.
-- **Driver calibration.** `check-msa-mxu/harness.cc`, compiled against today's `include/vcix_cp.hpp` and
-  `examples/tpu/{msa,mxu,machine}.hpp`, reproduces these old pins at width 2 or 12:
-  - tpuv3/run.sh:59, 66, 70, 75, 82, 86, 93 and 137;
-  - tpuv6e/run.sh:50-53, 56-59, 69, 73, 79-86, 95-97, 107-108 and 116-117;
-  - tpu/run.sh:100-102.
-
-  `ports_msa.cc` reproduces tpu/ports.cc's MSA values: 100, 100; 10 < 100 and 1000; 56. The same sources compiled
-  against the new design give §7's "new" column.
-- **Values and refusals:** §5. **Squash:** §5.
+- **Every instruction is carried out whole at the head, in program order**, and waits there, blocking those behind it,
+  until its slots, rows and room allow. A `vmatmul` and a `vpop` put and take all their rows in one cycle.
+- **The checks live at the head**, as above.
+- **Output queues take a word whole**: a word of two rows enters both halves' queues only if both have room for both
+  rows, so a `vmatmul`'s or an MSA push's rows never split across a stall (`Queue::available()`).
+- **Values are made as the rows enter**: a `vmatmul`'s rows' outputs are computed when its rows are pushed into the input queue
+  (`mxu.hpp:675`, `msa.hpp:154`), a latch before the `vmatmul`'s rows (`mxu.hpp:667-669`).
+- **The line stops only while its finished head cannot move** (`Pipeline`, `include/cp/pipeline.hpp:15-17`, `:129-152`).
