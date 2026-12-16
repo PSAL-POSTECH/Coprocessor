@@ -55,6 +55,7 @@ custom-2 (opcode 0x5B)
   sf.vc.v.vv 0x2, v16, v8, v9     0x2884885b   pack                   Misc
   sf.vc.v.iv 0x2, v16, v8, 8      0x2884385b   unpack_lo (field 8)    Misc
   sf.vc.v.iv 0x2, v17, v8, 9      0x2884b8db   unpack_hi (field 9)    Misc
+  sf.vc.v.iv 0x2, v16, v8, 10     0x2885385b   unpack_b11 (field 10)  Misc
   sf.vc.v.vv 0x0, v16, v8, v9     0x2084885b   minimum                Misc
   sf.vc.v.vv 0x1, v17, v8, v9     0x248488db   maximum                Misc
   sf.vc.iv   0x3, 0, v4, 4        0x2e42305b   xlu_push               Xlu
@@ -73,7 +74,8 @@ custom-1 (opcode 0x2B): .insn r 0x2b, 3, <funct7>, x0, a0, a1
 The match words and masks are each unit's `cp::Encoding` constants, registered
 in its constructor: [sfu.hpp](sfu.hpp),
 [misc.hpp](misc.hpp), [xlu.hpp](xlu.hpp). Most masks
-are `0xFE00707F`: funct6, vm, funct3 and the opcode. unpack_lo and unpack_hi
+are `0xFE00707F`: funct6, vm, funct3 and the opcode. unpack_lo, unpack_hi
+and unpack_b11
 also match the field (`0xFE0FF07F`). sfu_push and
 xlu_push differ only in funct3 (`0x2E00005B` and `0x2E00305B`).
 
@@ -198,7 +200,7 @@ keys are [below](#keys-read-from-the-machine-description).
 ## Misc: one-cycle instructions and the DMA
 
 `tpu::Misc` owns every instruction with no timing of its own: `vlane_idx`,
-`compute`, `pack`, `unpack_lo`, `unpack_hi`, `minimum`, `maximum`, and the DMA's six.
+`compute`, `pack`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum`, `maximum`, and the DMA's six.
 `minimum` and `maximum` are the f32 least and greatest that carry a NaN, as the
 v6e's `vmin.f32` and `vmax.f32` (XLA's `minimum`, `maximum`) do in one
 instruction where RISC-V's `vfmin` and `vfmax` return the operand that is not a NaN. Its `insns()`
@@ -287,6 +289,10 @@ no timing of its own (TOGSim counts its time): on gem5 its instructions are the
 one-cycle slots above. On Spike its values are carried out as the instruction
 leaves `insns()`, one cycle after its issue.
 
+- `unpack_b11` (the v6e's `vunpack.c.0.f8e4m3b11`): `vd` gets `vl` singles from `vs2`'s first `vl` bytes, byte `i`
+  element `i`, each an E4M3B11FNUZ (bias 11, no infinity, `0x80` the only NaN, written as `0x7FC00000`), widened
+  exactly. XLA widens an E4M3FN this way: the B11 unpack of its bits, then a multiply by 16 and two selects for its -0
+  and its NaN.
 - `dma_config_desc` takes the descriptor's address from `x[rs1]`. `mvin`,
   `mvin2`, `mvin3` and `mvout` read the descriptor when they run: `x[rs1]` is
   the memory address, `x[rs2]` the scratchpad address.

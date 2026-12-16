@@ -191,6 +191,17 @@ k_unpack:
     mv      a0, t0
     ret
 
+# The E4M3B11 unpack: a0 holds vl bytes, loaded at 8 bits under the 32-bit vtype (one register at LMUL 4); a1 receives
+# the vl singles unpack_b11 (sf.vc.v.iv 0x2, field 10) widens them to.
+    .globl k_unpack_b11
+k_unpack_b11:
+    vsetvli t0, a2, e32, m4, ta, ma
+    vle8.v  v8, (a0)
+    sf.vc.v.iv 0x2, v16, v8, 10
+    vse32.v v16, (a1)
+    mv      a0, t0
+    ret
+
 # A tile folded across the lanes (xlu_push_reduce, sf.vc.ivv 2): the field at 19:15 is the kind, 0 max, 1 sum,
 # 2 min, 3 argmax, 4 argmin; f32 (e32) for every kind, bf16 (e16) for max and min.
 .macro cross_fold name, kind, sew=32, lmul=m8
