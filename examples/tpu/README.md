@@ -1169,6 +1169,11 @@ gem5.opt -d m5out examples/tpu/gem5/script_systolic.py -c <binary> --model libtp
 - `--machine-config`: the machine description, the only source of the machine's
   values. Every key goes to the model, read as `examples/gem5_se.py` reads it,
   and the CPU's VLEN is its `vpu_vector_length_bits` (256 without the key).
+  The core's issue comes from it too when it states it: `vpu_issue_width` is
+  `executeIssueLimit` (instructions issued a cycle) and
+  `vpu_memory_requests_per_cycle` is `executeLSQRequestsQueueSize` (load/store
+  requests the LSQ takes a cycle); without the key the CPU class's own value
+  (12 and 2 for `RiscvVPU`).
 - `--vlane`, `--vlen`: accepted for a caller that still passes them, and
   checked: one that differs from the description's `vpu_num_lanes` or
   `vpu_vector_length_bits` is refused (exit 1). Without the key in the

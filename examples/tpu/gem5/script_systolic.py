@@ -151,6 +151,12 @@ def machine(args, vpu, scratchpad, clock="1GHz"):
     system.cache_line_size = 64
     system.cpu = valid_cpu[args.cpu]()
     system.cpu.ArchISA.vlen = vlen
+    # The core's issue from the description when it states it (the only source, as the lanes and VLEN): instructions
+    # issued a cycle, and load/store requests the LSQ takes a cycle; without the key the CPU class's own value.
+    for key, param in (("vpu_issue_width", "executeIssueLimit"),
+                       ("vpu_memory_requests_per_cycle", "executeLSQRequestsQueueSize")):
+        if key in settings:
+            setattr(system.cpu, param, agreed(settings, args.machine_config, key, None, None))
     for unit in system.cpu.executeFuncUnits.funcUnits:
         if isinstance(unit, MinorCoprocessorFU):
             unit.coprocessorModel = args.model
