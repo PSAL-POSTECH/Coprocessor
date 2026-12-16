@@ -1,8 +1,7 @@
 // Example: a TPU v6e as one model, libtpuv6e.so: the tpu example's special-function, misc and
-// cross-lane units, and its matrix unit (tpu/mxu.hpp) in the v6e's shape, in place of the systolic
-// array and the multi-precision array. On one v6e an int8 GEMM takes 0.50 to 0.53 of the bfloat16
-// one's time for K >= 512, with the same weight latches and half the pushes and vmatmuls
-// (tpu-perf-archive runs/v6e/mxu_int8/probes, PR #16).
+// cross-lane units, and its matrix unit (tpu/mxu.hpp) in the v6e's shape. On one v6e an int8 GEMM
+// takes 0.50 to 0.53 of the bfloat16 one's time for K >= 512, with the same weight latches and half
+// the pushes and vmatmuls (tpu-perf-archive runs/v6e/mxu_int8/probes, PR #16).
 #include "cp.hpp"
 
 #include "tpu/machine.hpp"

@@ -1,10 +1,9 @@
-# Multi-precision array and matrix unit (`tpu::Msa`, `tpu::Mxu<Shape>`)
+# Matrix unit (`tpu::Mxu<Shape>`)
 
-Two units of the tpu example, both `cp::Unit`s whose `cycle()` carries out the head of `insns()` and moves rows through
-queues and a pipeline. Spike and QEMU also get the values (`functional()`); gem5 gets the timing.
-Both use SiFive VCIX custom-2 encodings (see SiFive's VCIX specification for the `sf.vc.*` forms).
+A unit of the tpu example, a `cp::Unit` whose `cycle()` carries out the head of `insns()` and moves rows through queues
+and a pipeline. Spike and QEMU also get the values (`functional()`); gem5 gets the timing. It uses SiFive VCIX custom-2
+encodings (see SiFive's VCIX specification for the `sf.vc.*` forms).
 
-- `tpu::Msa` (`examples/tpu/msa.hpp`, unit `MSA`) is in `libtpu.so`, beside `Systolic` (`examples/tpu/tpu.cc:13-22`).
 - `tpu::Mxu<Shape>` (`examples/tpu/mxu.hpp`) is in `libtpuv3.so` as `TPUV3_MXU` and in `libtpuv6e.so` as `TPUV6E_MXU`
   (`examples/tpuv3/tpuv3.cc`, `examples/tpuv6e/tpuv6e.cc`). The two models hold the same `Sfu`, `Misc`, `Xlu` and the
   `Mxu`; they differ in `Shape`.
@@ -12,64 +11,7 @@ Both use SiFive VCIX custom-2 encodings (see SiFive's VCIX specification for the
 Framework terms used here (`docs/design/ENGINE.md`): `insns()` and visibility, §3; `Port`, `Queue`, `Pipeline`, §4;
 statistics, §6.
 
-## 1. MSA
-
-### Instructions and keys
-
-| name | match | mask |
-|---|---|---|
-| `msa push` | `0x2A00305B` | `0xFE00707F` |
-| `msa pop` | `0x0C00305B` | `0xFE00707F` |
-
-(`examples/tpu/msa.hpp:27-29`). One push serves both operands; its `rs1` field is `[4]` weights (1) or inputs (0),
-`[3:2]` shift, `[1:0]` format: 0 one single, 1 two halves, 2 four E4M3, 3 four E5M2 a 32-bit word (`:93-95`, `:254-258`).
-
-Keys (`:38-53`): `vpu_num_lanes` (default 128, under 1 refused) and `tpu_systolic_queue_entries` (256, outside
-1..UINT32_MAX refused), which sizes the input and the output queue. The array has `2 x lanes - 1` stages and an interval
-of 1. The pop width is the queue size.
-
-### Structure and timing
-
-```
- issue --> insns() (2, 1 a cycle) --head, one a cycle--> weight push: the matrix (plain members)
-                                                         input push: vl rows --> input_queue --> array --> output_queue
-                                                         pop <-- vl rows <-----------------------------------------+
-```
-
-Blocks: `insns()`, widths `pop`, queues `input_queue` and `output_queue`, pipeline `array` (`:278-286`).
-
-`cycle()` (`:62-74`), in order:
-
-1. The array's finished head moves to the output queue if it has room.
-2. The input queue's visible head enters the array if the array takes it; `rows` counts it.
-3. The head of `insns()` is carried out whole, at most one instruction a cycle (`start`, `:120-170`).
-4. `rows_in_flight` adds the array's size.
-
-Carrying out:
-
-- **Weight push.** Updates the matrix and `format_`; takes no row. Completes in the cycle. A different format or shift
-  empties the matrix (`:174-203`).
-- **Input push.** Waits until `input_.available() >= vl`, then puts all `vl` rows in at once; Spike computes each row's
-  output as it enters, with the matrix then held (`input()`, `:207-232`). Completes in the cycle.
-- **Pop.** Waits until `output_.length() >= vl` and the pop width has `vl`; then takes `vl` rows at once into elements of
-  `vd` (singles, halves, or 8-bit floats, E5M2 when the field's `[1:0]` is 3, round to nearest even; `:236-252`).
-- **Faults** at the head, in this order (`refusal()`, `:96-115`, and `:130-135`):
-  `msa push: its elements are words of 32 bits, not of %u`; for a weight push, `msa push: no column is left of %u when
-  shifted by %u`; for an input push whose packing differs from the held format's, `msa push: inputs of %u to a word,
-  weights of %u`; for a pop that asks more rows than the output queue holds while the input queue is empty and the array
-  idle, `msa pop: %u elements asked, %llu computed`.
-
-Latency, nothing ahead: an input push carried out at c puts row k in the input queue at c + 1; it enters the array at
-c + 1 + k, finishes `2 x lanes - 1` cycles later and is visible in the output queue a cycle after that. At 4 lanes a pop
-of 4 issued the cycle after its push commits 12 cycles after its issue (`tests/tpu/run.sh:99-107`, `tests/tpu/msa.S`).
-The array stops only while its finished head cannot enter a full output queue (the `Pipeline` rule); a pop that waits
-blocks the instructions behind it, and `insns()` takes one more (`tests/tpu/ports.cc:340`, `:361`, `:396`).
-
-Counters: `cp.MSA.rows` (capacity 1) counts rows entering the array; `cp.MSA.rows_in_flight` sums the array's rows over
-cycles (`:278-279`, `:73`). With the commit counts `cp.committed.msa_push` and `cp.committed.msa_pop`. A weight push
-adds no row (`tests/tpu/ports.cc:214-224`).
-
-## 2. MXU
+## 1. MXU
 
 ### Shape and keys
 
@@ -227,13 +169,13 @@ The list and order are pinned by `tests/tpuv3/ports.cc:43-45` and `tests/tpuv6e/
 `trace_queues` prints `, array i` (several arrays only), `, input queue N` and the output queue or `, output queues L and U`,
 each the rows held, visible or not, as the instruction entered `insns()` (`:181-197`).
 
-## 3. Why it is built this way
+## 2. Why it is built this way
 
 - **Every instruction is carried out whole at the head, in program order**, and waits there, blocking those behind it,
   until its slots, rows and room allow. A `vmatmul` and a `vpop` put and take all their rows in one cycle.
 - **The checks live at the head**, as above.
 - **Output queues take a word whole**: a word of two rows enters both halves' queues only if both have room for both
-  rows, so a `vmatmul`'s or an MSA push's rows never split across a stall (`Queue::available()`).
+  rows, so a `vmatmul`'s rows never split across a stall (`Queue::available()`).
 - **Values are made as the rows enter**: a `vmatmul`'s rows' outputs are computed when its rows are pushed into the input queue
-  (`mxu.hpp:675`, `msa.hpp:154`), a latch before the `vmatmul`'s rows (`mxu.hpp:667-669`).
+  (`mxu.hpp:675`), a latch before the `vmatmul`'s rows (`mxu.hpp:667-669`).
 - **The line stops only while its finished head cannot move** (`Pipeline`, `include/cp/pipeline.hpp:15-17`, `:129-152`).

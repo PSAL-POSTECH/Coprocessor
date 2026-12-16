@@ -105,8 +105,7 @@ TPUV3_MISC TPUV3_MXU TPUV3_SFU TPUV3_XLU
 
 The unit classes and their instructions are described once, in
 [examples/tpu/README.md](../tpu/README.md). The DMA's instructions are
-`Misc`'s, as in the tpu model. This model has no systolic or multi-precision
-array.
+`Misc`'s, as in the tpu model.
 
 Its `tpu::Sfu` is the EUP alone: `sfu_push` and `sfu_pop`, with the nine
 functions of the tpu example. It has no special-function instruction that

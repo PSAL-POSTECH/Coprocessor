@@ -6,8 +6,7 @@ It has four units. Three of them are the tpu example's units, shared as they
 are: the EUP's unit, the one-cycle instructions and the cross-lane
 unit ([`examples/tpu/README.md`](../tpu/README.md) says how they work). The
 fourth is the matrix unit `tpu::Mxu` (`examples/tpu/mxu.hpp`) in the v6e's
-shape. It takes the place of the tpu model's systolic array and
-multi-precision array.
+shape, which the tpu model does not have.
 
 This README covers what is the v6e's own:
 
@@ -28,44 +27,12 @@ flowchart LR
   m --> mxu["TPUV6E_MXU<br/>vmatprep, vmatpush,<br/>vmatmul, vpop"]
 ```
 
-## A program for libtpu.so is not a program for libtpuv6e.so
+## A program for libtpuv6e.so is not a program for libtpu.so
 
-The matrix unit uses the encodings that the tpu model gives its two arrays.
-So the same 32-bit word is a different instruction in each library
-(`examples/tpu/mxu.hpp:112-116`, `systolic.hpp:53-55`, `msa.hpp:28-29`):
-
-```
- encoding       match        libtpu.so              libtpuv6e.so
- sf.vc.iv  0    0x2200305B   systolic input push    vmatmul
- sf.vc.iv  1    0x2600305B   systolic weight push   vmatpush
- sf.vc.iv  2    0x2A00305B   msa push               vmatprep
- sf.vc.v.i 2    0x0800305B   systolic pop           vpop
- sf.vc.v.i 3    0x0C00305B   msa pop                (no unit owns it)
-```
-
-Run the v6e's `tests/tpuv6e/mxu.S` on `libtpu.so`, and its first
-instruction, a `vmatprep`, reaches the multi-precision array:
-
-```
-$ spike --extlib=build/libtpu.so --isa=rv64gcv_zfh_xcoprocessor --machine-config=lanes4.yml pk mxu
-tpu: msa push: inputs of 4 to a word, weights of 1
-$ echo $?
-1
-```
-
-The same binary on `libtpuv6e.so` exits 0.
-
-<details><summary>Reproduce</summary>
-
-`lanes4.yml` is `vpu_num_lanes: 4`, `vpu_spad_size_kb_per_lane: 512`,
-`vpu_vector_length_bits: 256`. `mxu` is `tests/tpuv6e/mxu.S`, built as
-`rv_program` in `scripts/sim.sh` builds it:
-
-```
-clang --target=riscv64 -march=rv64gcv_xsfvcp -c tests/tpuv6e/mxu.S -o mxu.o
-riscv64-unknown-elf-gcc -static mxu.o -o mxu
-```
-</details>
+`libtpu.so` has no matrix unit, so none of its units owns the matrix unit's
+encodings (`vmatmul`, `vmatpush`, `vmatprep`, `vpop`;
+`examples/tpu/mxu.hpp:207-210`). On it they are illegal instructions, as `vexp`
+is (`tests/tpu/run.sh`, "a special function that is gone").
 
 ## Units
 
@@ -1037,9 +1004,6 @@ The matrix unit's (`mxu.hpp:48-84`):
 The other units read the `tpu_sfu_*`, `tpu_misc_*` and `tpu_xlu_*` keys and the
 DMA's keys, as [the tpu example's key list](../tpu/README.md#keys-read-from-the-machine-description)
 gives them. A key is named `tpu_<unit>_<what>` whichever TPU model reads it.
-The `tpu_systolic_*` keys belong to units this model does not have, and they
-are not read.
-
 **`cp_trace`**, default 0. With 1, a line at every issue and every commit.
 A matrix-unit issue adds its array when there are several, then its input
 queue and its two output queues (one, when bound to the lanes), as they are

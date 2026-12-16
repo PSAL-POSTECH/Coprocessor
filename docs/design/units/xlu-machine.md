@@ -91,11 +91,11 @@ the tile is visible in `buffer_` from e + L + 1 (L = the pipeline's latency), th
 slots are poppable and the pop complete at e + L + 3 (this follows from `xlu.hpp:175-212`, `439-494` and
 `include/cp/pipeline.hpp:15-17`). Tests that pin it, with a push of 2 followed by its pop, L = 3, one element a
 cycle: the pop commits 8 cycles after its issue; with `tpu_xlu_elements_per_cycle: 2` 7; with `tpu_xlu_move_latency_cycles: 6`
-for a move 11, an exchange 8 (`tests/tpu/run.sh:117-143`). With `tpu_xlu_issue_width: 2` the pop is issued in the
-push's cycle, with the input queue still 0, and commits 9 after its own issue (`tests/tpu/run.sh:126-129`).
+for a move 11, an exchange 8 (`tests/tpu/run.sh:77-103`). With `tpu_xlu_issue_width: 2` the pop is issued in the
+push's cycle, with the input queue still 0, and commits 9 after its own issue (`tests/tpu/run.sh:86-89`).
 
-The push after a pop waits at the head until the pop ends (7 cycles in `tests/tpu/run.sh:145-152`); pops behind a pop
-wait in `insns()` and complete from what is left (`tests/tpu/run.sh:154-160`).
+The push after a pop waits at the head until the pop ends (7 cycles in `tests/tpu/run.sh:105-112`); pops behind a pop
+wait in `insns()` and complete from what is left (`tests/tpu/run.sh:114-120`).
 
 ### Faults and refusals
 
@@ -151,7 +151,7 @@ issued.
 - `elements_in_flight`, capacity 0 (a plain count): elements in the stages, summed over cycles (`xlu.hpp:217`, `650`).
   An element is counted for L cycles.
 
-A push of 5 through 3 stages reads 5 and 15 (`tests/tpu/ports.cc:205-212`). `tests/stats/run.sh:48` lists them; the
+A push of 5 through 3 stages reads 5 and 15 (`tests/tpu/ports.cc:140-147`). `tests/stats/run.sh:48` lists them; the
 names are `TPUV3_XLU` and `TPUV6E_XLU` on those machines, pinned at `tests/tpuv3/ports.cc:41-42` and
 `tests/tpuv6e/ports.cc:41-42`. `issue_` limits starts a cycle; no queue, port or pipeline is a statistic.
 
@@ -166,9 +166,9 @@ names are `TPUV3_XLU` and `TPUV6E_XLU` on those machines, pinned at `tests/tpuv3
 ## 3. machine.hpp, tpu.cc and the trace
 
 - `examples/tpu/machine.hpp` holds `tpu::message(format, ...)`: the text of a fault as `fail()` would print it, with the
-  prefix `tpu: ` (`machine.hpp:13-21`). Sfu, Xlu, Misc and the arrays use it for their refusals.
-- `examples/tpu/tpu.cc` builds one `cp::Model` named `tpu` of five units, `SFU`, `MISC`, `SYSTOLIC`, `XLU` and `MSA`,
-  and registers it (`tpu.cc:14-28`). tpuv3 and tpuv6e assemble their own with names prefixed `TPUV3_` and `TPUV6E_`
+  prefix `tpu: ` (`machine.hpp:13-21`). Sfu, Xlu, Misc and the MXU use it for their refusals.
+- `examples/tpu/tpu.cc` builds one `cp::Model` named `tpu` of three units, `SFU`, `MISC` and `XLU`, and registers it
+  (`tpu.cc:12-24`). tpuv3 and tpuv6e assemble their own with names prefixed `TPUV3_` and `TPUV6E_`
   (`examples/tpuv3/tpuv3.cc:31-33`, `examples/tpuv6e/tpuv6e.cc:30-32`).
 - **The trace** (ENGINE §7) is in the framework. `cp_trace: 1` makes `Model::issue` print
   `[cp] issue <name>: the first` or `<N> cycles after the last issue, <M> in flight`, then the owning unit's

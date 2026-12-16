@@ -428,31 +428,29 @@ FU's path. A model built on cp::Model lists its units' `cp::Counter`s;
 its widths, queues and pipelines are no statistics (the root README's
 [Statistics](../../README.md#statistics)).
 
-`tests/stats/markers.S` on the `tpu` model (4x4 array, `tests/tpu/systolic.yml`)
-cuts the run into five windows with m5ops. Dump 1, the systolic array's own
-lines:
+`tests/stats/markers.S` on the `tpu` model (4 lanes, `tests/stats/machine.yml`)
+cuts the run into five windows with m5ops. Dump 1, the special-function unit's
+own lines:
 
 ```
-system.cpu.numCycles                                                           137
-system.cpu.executeFuncUnits.funcUnits8.cp.SYSTOLIC.rows                       12   # rows, at most 1 a cycle
-system.cpu.executeFuncUnits.funcUnits8.cp.SYSTOLIC.rows_in_flight             84   # rows_in_flight
-system.cpu.executeFuncUnits.funcUnits8.cp.committed.systolic_input_push        3
-system.cpu.executeFuncUnits.funcUnits8.cp.committed.systolic_weight_push       0
-system.cpu.executeFuncUnits.funcUnits8.cp.committed.systolic_pop               3
+system.cpu.numCycles                                                  133
+system.cpu.executeFuncUnits.funcUnits8.cp.SFU.instructions             6   # instructions, at most 1 a cycle
+system.cpu.executeFuncUnits.funcUnits8.cp.committed.sfu_push           3
+system.cpu.executeFuncUnits.funcUnits8.cp.committed.sfu_pop            3
 ```
 
 (Columns aligned here. The comments are gem5's descriptions, without their
-unit suffix; the last three lines' descriptions are left out.)
+unit suffix; the last two lines' descriptions are left out.)
 
 **Reset.** The model's counters only grow. At a reset gem5 stores them as a
-base, and a dump shows `value - base`. Rows, input pushes and pops in the five
-windows:
+base, and a dump shows `value - base`. `SFU.instructions` (each push and each
+pop as it leaves `insns()`), pushes and pops in the five windows:
 
 ```
-dump 1   12  3  3    reset, three pushes of four rows, three pops, dump
+dump 1    6  3  3    reset, three pushes, three pops, dump
 dump 2    0  0  0    reset, then dump at once
-dump 3    4  1  1
-dump 4    8  2  2
+dump 3    2  1  1
+dump 4    4  2  2
 dump 5    0  0  0    to the end of the run
 ```
 
@@ -472,8 +470,8 @@ checks `system.cpu.units.Vpu` on the tpu machine of `examples/tpu/gem5/`.
 ```
 source scripts/sim.sh
 rv_program tests/stats/markers.S build/markers
-gem5_run build/m5-markers build/libtpu.so tests/tpu/systolic.yml build/markers --max-ticks 100000000
-awk '/Begin Simulation Statistics/ { s++ } s == 1' build/m5-markers/stats.txt | grep -E 'SYSTOLIC|committed\.systolic|numCycles '
+gem5_run build/m5-markers build/libtpu.so tests/stats/machine.yml build/markers --max-ticks 100000000
+awk '/Begin Simulation Statistics/ { s++ } s == 1' build/m5-markers/stats.txt | grep -E 'cp\.SFU|committed\.sfu|numCycles '
 ```
 
 </details>

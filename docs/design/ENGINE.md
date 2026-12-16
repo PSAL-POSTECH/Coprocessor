@@ -226,8 +226,8 @@ with 0 its count stays (`tests/contract/reexecute.cc:80-81`).
 | message | where | producer |
 |---|---|---|
 | `cp: vmatprep waits, and nothing in its unit moves any more` | `tests/tpuv6e/functional/run.sh:55-56` | the framework's `until`; no fault was called |
-| `tpu: ...` texts (exit 1), `tpu: msa pop: ...`, `tpu: systolic ...` | `tests/tpu/functional/run.sh`, `tests/tpuv6e/functional/run.sh:47-66` | the unit's `fail()` at the head of `insns()` |
-| `tpu: machine description: tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1` | `tests/tpu/run.sh:177` | a unit's `configure()` throwing `cp::ParamError` before any block's own `std::invalid_argument` |
+| `tpu: ...` texts (exit 1), `tpu: xlu pop: ...`, `tpu: sfu_push: ...` | `tests/tpu/functional/run.sh`, `tests/tpuv6e/functional/run.sh:47-66` | the unit's `fail()` at the head of `insns()` |
+| `tpu: machine description: tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1` | `tests/tpu/run.sh:132-135` | a unit's `configure()` throwing `cp::ParamError` before any block's own `std::invalid_argument` |
 
 ## 6. Statistics
 
@@ -254,19 +254,19 @@ counted, and a reset keeps them (`include/coprocessor.h:60-62`, `cp.cc:376-390`)
 (`instance.hpp:108-117`). gem5 prints each scalar relative to the last statistics reset: it reads the values at a reset
 and subtracts them at a dump (gem5 `coprocessor_model.cc:96-114`).
 
-The tpu model's list (`tests/stats/run.sh:48`): `MISC.instructions MSA.rows MSA.rows_in_flight SFU.instructions
-SYSTOLIC.rows SYSTOLIC.rows_in_flight XLU.elements XLU.elements_in_flight`, and `committed.<encoding>` for each encoding.
-As gem5's `stats.txt` prints it, each line prefixed `system.cpu.executeFuncUnits.funcUnits8.`:
+The tpu model's list (`tests/stats/run.sh:48`): `MISC.instructions SFU.instructions XLU.elements
+XLU.elements_in_flight`, and `committed.<encoding>` for each encoding. As gem5's `stats.txt` prints it, each line
+prefixed `system.cpu.executeFuncUnits.funcUnits8.`:
 
 ```
-cp.SYSTOLIC.rows                       20
-cp.committed.systolic_input_push       5
-cp.committed.systolic_pop              2
+cp.SFU.instructions                    16
+cp.committed.sfu_push                  8
+cp.committed.sfu_pop                   8
 ```
 
-(`examples/tpu/README.md:1117-1122`.) `tests/stats/run.sh:66-74` pins, over `tests/stats/markers.S`, the counters of each
-dump window: `cp.SYSTOLIC.rows`, `cp.committed.systolic_input_push` and `cp.committed.systolic_pop` after a reset, after
-a dump, and across m5op boundaries.
+(`examples/tpu/README.md:695-699`.) `tests/stats/run.sh:66-74` pins, over `tests/stats/markers.S`, the counters of
+each dump window: `cp.SFU.instructions`, `cp.committed.sfu_push` and `cp.committed.sfu_pop` after a reset, after a dump,
+and across m5op boundaries.
 
 ## 7. Trace hook
 

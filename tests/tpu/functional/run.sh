@@ -21,7 +21,7 @@ KERNEL_BASE=0x2000000
 KERNEL_RANGE=2000000:2100000
 
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$HERE/kernels.S" -o "$OUT/kernels.o" || { echo "FAIL  kernels.S does not build"; exit 2; }
-for program in special systolic cross_lane msa dma refused pack unpack minmax eup xlu_fold xlu_pattern; do
+for program in special cross_lane dma refused pack unpack minmax eup xlu_fold xlu_pattern; do
   riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
     "$HERE/$program.c" "$OUT/kernels.o" -o "$OUT/$program" || { echo "FAIL  $program.c does not build"; exit 2; }
 done
@@ -127,10 +127,8 @@ echo "  sfu_push and sfu_pop: two groups of 2^x popped in push order, every elem
 
 echo "-- as the old Spike did it"
 close special "the nine functions of sfu_push (six against the old Spike, 2^x, log2 and 1/x against libm): 4096 singles a lane"
-same systolic from-old-spike.sha256 "the systolic array: weights that slide, pops in pieces, every element width, both floats of 8 bits, every value of frm" -- systolic
 same lanes from-old-spike.sha256 "vlane_idx at every element width" -- cross_lane lanes
 same cross this-model.sha256 "the cross-lane unit: each of its 24 operations, with the patterns it reads, and a move's tile behind the last one's rest" -- cross_lane 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
-same msa from-old-spike.sha256 "the multi-precision array: singles, halves and both floats of 8 bits to a word, every width, pops at every element width" -- msa
 same dma from-old-spike.sha256 "the DMA: 300 descriptors, an mvin and an mvout each" --base-path -- dma 0 300
 
 # The same cases, each named by dma_index_key first, under a --base-path: the key moves nothing, and the model
@@ -145,10 +143,6 @@ keyed() {
 keyed
 
 echo "-- checked against a formula, which the old Spike has no answer for"
-on_model systolic-bf16 -- systolic bf16; rc=$?
-if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
-echo "  bfloat16 weights and inputs (rs1 3) popped as singles: $(tail -n1 "$OUT/systolic-bf16.out") (exit $rc)"
-
 on_model pack -- pack; rc=$?
 if [ "$rc" = 0 ] && grep -Fq ", 0 wrong" "$OUT/pack.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  the bf16 pack (sf.vc.v.vv): $(tail -n1 "$OUT/pack.out") (exit $rc)"
@@ -176,16 +170,9 @@ echo "-- what the model does not carry out"
 refused halves 1 "tpu: sfu_push: an element of 16 bits is not supported"
 refused doubles 1 "tpu: sfu_push: an element of 64 bits is not supported"
 refused eup-function 1 "tpu: sfu_push: function 9 is none of the 9 it computes"
-refused pop 1 "tpu: systolic pop: 1 elements asked, 0 computed"
-refused input 1 "tpu: systolic input push: no weight was pushed before it"
-refused format 1 "tpu: systolic: format 3 names no element of 8 bits"
-refused bf16-pop 1 "tpu: systolic pop: a pop to bfloat16 is not modeled"
-refused pop-format 1 "tpu: systolic: format 1 names no element of 32 bits"
 refused pattern 201 "XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)"
 refused xlu-pop 1 "tpu: xlu pop: 8 elements asked, 3 left"
 refused bf16-sum 1 "tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16"
-refused msa-pop 1 "tpu: msa pop: 8 elements asked, 3 computed"
-refused words 1 "tpu: msa push: its elements are words of 32 bits, not of 16"
 refused overflow 200 "MVIN ERROR: Scratchpad address overflow: 0xd0080000"
 
 exit $failed

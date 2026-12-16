@@ -1,0 +1,3 @@
+# The tpu model reports each issue and commit; four lanes.
+cp_trace: 1
+vpu_num_lanes: 4

@@ -1,7 +1,7 @@
 # tpu
 
 `libtpu.so` (model name `tpu`) is a TPU's vector-side units on the two custom
-opcodes. It is five `cp::Unit`s in one `cp::Model`. Each unit
+opcodes. It is three `cp::Unit`s in one `cp::Model`. Each unit
 writes one `cycle()` over its blocks (ports, queues, pipelines) and says,
 per instruction, what it computes. gem5 runs that `cycle` for the timing;
 Spike runs the same `cycle` for the values. How the cp engine works
@@ -11,16 +11,14 @@ about the tpu units.
 
 ```mermaid
 flowchart LR
-  I["custom-2 / custom-1<br>instruction"] --> M{"Tpu (cp::Model)<br>tpu.cc:13"}
+  I["custom-2 / custom-1<br>instruction"] --> M{"Tpu (cp::Model)<br>tpu.cc:12"}
   M -->|"sfu_push, sfu_pop"| S["tpu::Sfu<br>SFU"]
   M -->|"vlane_idx, compute, pack, unpack,<br>dma_config_desc, mvin, mvout ..."| C["tpu::Misc<br>MISC"]
-  M -->|"input push, weight push, pop"| Y["tpu::Systolic<br>SYSTOLIC"]
   M -->|"xlu_push, xlu_set_pattern,<br>xlu_push_reduce, xlu_pop"| X["tpu::Xlu<br>XLU"]
-  M -->|"msa push, msa pop"| A["tpu::Msa<br>MSA"]
 ```
 
-- [tpu.cc:18-22](tpu.cc#L18-L22) lists the units and the names their
-  statistics use: `SFU`, `MISC`, `SYSTOLIC`, `XLU`, `MSA`. An instruction goes
+- [tpu.cc:17-19](tpu.cc#L17-L19) lists the units and the names their
+  statistics use: `SFU`, `MISC`, `XLU`. An instruction goes
   to the first unit whose encoding matches it
   (`cp::Model::decode`, [src/cp.cc](../../src/cp.cc)). Nothing on
   custom-3 is owned.
@@ -36,7 +34,6 @@ flowchart LR
 
 Contents: [Encodings](#encodings) · [Sfu](#sfu-special-functions-and-the-eup) ·
 [Misc](#misc-one-cycle-instructions-and-the-dma) ·
-[Systolic](#systolic-the-systolic-array) · [Msa](#msa-the-multi-precision-array) ·
 [Xlu](#xlu-the-cross-lane-unit) · [When a run ends](#when-the-model-ends-a-run) ·
 [Keys](#keys-read-from-the-machine-description) · [Statistics](#statistics-each-units-counters) ·
 [cp_trace](#reading-cp_trace) · [Where the values come from](#where-the-values-come-from) ·
@@ -60,12 +57,6 @@ custom-2 (opcode 0x5B)
   sf.vc.v.iv 0x2, v17, v8, 9      0x2884b8db   unpack_hi (field 9)    Misc
   sf.vc.v.vv 0x0, v16, v8, v9     0x2084885b   minimum                Misc
   sf.vc.v.vv 0x1, v17, v8, v9     0x248488db   maximum                Misc
-  sf.vc.iv   0x1, 0x0, v1, 0      0x2610305b   systolic weight push   Systolic
-  sf.vc.iv   0x0, 0x0, v1, 0      0x2210305b   systolic input push    Systolic
-  sf.vc.v.i  0x2, 0x0, v2, 0      0x0800315b   systolic pop           Systolic
-  sf.vc.iv   0x2, 0x0, v1, -16    0x2a18305b   msa push (weights)     Msa
-  sf.vc.iv   0x2, 0x0, v1, 0      0x2a10305b   msa push (inputs)      Msa
-  sf.vc.v.i  0x3, 0x0, v2, 0      0x0c00315b   msa pop                Msa
   sf.vc.iv   0x3, 0, v4, 4        0x2e42305b   xlu_push               Xlu
   sf.vc.ivv  0x3, v1, v1, 0       0xae1030db   xlu_set_pattern        Xlu
   sf.vc.ivv  0x2, v2, v4, 1       0xaa40b15b   xlu_push_reduce        Xlu
@@ -81,21 +72,20 @@ custom-1 (opcode 0x2B): .insn r 0x2b, 3, <funct7>, x0, a0, a1
 
 The match words and masks are each unit's `cp::Encoding` constants, registered
 in its constructor: [sfu.hpp:53-55](sfu.hpp#L53-L55),
-[misc.hpp:28-38](misc.hpp#L28-L38), [systolic.hpp:53-55](systolic.hpp#L53-L55),
-[msa.hpp:28-29](msa.hpp#L28-L29), [xlu.hpp:73-76](xlu.hpp#L73-L76). Most masks
+[misc.hpp:28-38](misc.hpp#L28-L38), [xlu.hpp:73-76](xlu.hpp#L73-L76). Most masks
 are `0xFE00707F`: funct6, vm, funct3 and the opcode. unpack_lo and unpack_hi
 also match the field (`0xFE0FF07F`). sfu_push and
 xlu_push differ only in funct3 (`0x2E00005B` and `0x2E00305B`).
 
 <details><summary>Reproduce</summary>
 
-The programs are `tests/tpu/{sfu,one_cycle,systolic_full,msa,xlu,xlu_fold}.S`,
+The programs are `tests/tpu/{sfu,one_cycle,xlu,xlu_fold}.S`,
 [eup.S](#running-the-examples-on-this-page), and the `k_pack`/`k_unpack` kernels
 of `tests/tpu/functional/kernels.S`, built as `scripts/sim.sh`'s `rv_program`
 builds them. For example:
 
 ```
-riscv64-unknown-elf-objdump -d build/tpu-msa | awk '/<main>:/,/ret/' | grep -E 'sf\.vc|\.insn'
+riscv64-unknown-elf-objdump -d build/tpu-xlu | awk '/<main>:/,/ret/' | grep -E 'sf\.vc|\.insn'
 ```
 </details>
 
@@ -218,7 +208,7 @@ one slot of the `issue` port, writes its values (Spike) and completes
 ([misc.hpp:60-75](misc.hpp#L60-L75)). So each is done one cycle after its
 issue.
 
-`tests/tpu/one_cycle.S` runs an `sfu_push`, its `sfu_pop`, a weight push that reads the result, then the
+`tests/tpu/one_cycle.S` runs an `sfu_push`, its `sfu_pop`, then the
 eight Misc instructions. On gem5 (`examples/gem5_se.py`, `tests/tpu/trace.yml`)
 they go two a cycle. "0 cycles after the last issue" is the second of a pair:
 
@@ -330,362 +320,6 @@ description:
 [cp] commit mvin: 1 cycles after its issue
 tpu: mvin: the machine description has no vpu_spad_size_kb_per_lane
 ```
-</details>
-
-## Systolic: the systolic array
-
-### The picture
-
-A `vpu_num_lanes` x `vpu_num_lanes` array of PEs. PE (lane L, row k) holds the
-weight `W[L][k]`. An input vector `x` enters from the left, `x[k]` along row
-k, and each lane's partial sum flows down its column. PE (L, k) does its
-multiply `L + k` steps after the vector entered, so the PEs of one
-anti-diagonal work in the same step.
-
-```
-             lane 0    lane 1    lane 2    lane 3        the step each PE works in
- x[0] ──►   W[0][0]   W[1][0]   W[2][0]   W[3][0]          0  1  2  3
- x[1] ──►   W[0][1]   W[1][1]   W[2][1]   W[3][1]          1  2  3  4
- x[2] ──►   W[0][2]   W[1][2]   W[2][2]   W[3][2]          2  3  4  5
- x[3] ──►   W[0][3]   W[1][3]   W[2][3]   W[3][3]          3  4  5  6
-               │         │         │         │
-               ▼         ▼         ▼         ▼
-              y0        y1        y2        y3       y[L] = sum over k of x[k] * W[L][k]
-```
-
-The model does not keep a register per PE. It keeps:
-
-- **One pipeline of `2 x lanes - 1` stages**, `array`
-  ([systolic.hpp:74](systolic.hpp#L74), [78](systolic.hpp#L78)). Stage k is
-  anti-diagonal k. With 4 lanes that is 7 stages.
-- **A `Row` per input vector**, riding the pipeline
-  ([systolic.hpp:40-44](systolic.hpp#L40-L44)): its `input` (x), its `sums`
-  (one partial sum per output lane), the weights it computes with and the
-  array advance it entered at.
-- **The weights, one version per landing**, `landed_`
-  ([systolic.hpp:26-37](systolic.hpp#L26-L37), [46-49](systolic.hpp#L46-L49),
-  [294](systolic.hpp#L294)): per lane, its last `lanes` weights, each version
-  held from the array advance it landed at.
-- **A `sum` function** ([systolic.hpp:200-211](systolic.hpp#L200-L211)): as a
-  row leaves the array, for each stage k, lane L adds `input[k-L] * W[L][k-L]`
-  to its sum. Only Spike calls it (`values`,
-  [systolic.hpp:111](systolic.hpp#L111)); gem5's rows carry no values.
-
-```
-insns() ──head──► input_queue ──► array, 1 row a cycle ──► [ stage 0 | stage 1 | ... | stage 2L-2 ] ──► output_queue ──► pop
-          an input push puts   (tpu_systolic_queue_entries)   one anti-diagonal each                   (the same size)    takes exactly vl
-          all vl rows in            a row leaves and a row enters only while the output queue had room as the cycle began
-```
-
-The blocks are [systolic.hpp:286-293](systolic.hpp#L286-L293); `cycle` is
-[systolic.hpp:96-123](systolic.hpp#L96-L123).
-
-### Row 0, worked through
-
-Four lanes. Lane L's weight register holds `W[L][0..3]`; input row i is
-element i of every lane.
-
-```
-weights                      input rows
-lane 0: 1 2 0 0              row 0: 1  2  3  4
-lane 1: 0 1 1 0              row 1: 10 20 30 40
-lane 2: 0 0 1 1              row 2: 0  0  0  1
-lane 3: 1 0 0 1              row 3: 1  1  1  1
-```
-
-A weight push, an input push of 4 and a pop of 4. Spike prints, per lane, the
-four rows it popped:
-
-```
-pop: element i of lane L is row i's sum for output lane L
-  lane 0: 5 50 0 3
-  lane 1: 5 50 0 2
-  lane 2: 7 70 1 2
-  lane 3: 5 50 1 2
-```
-
-Row 0 is `x = (1, 2, 3, 4)`. What each stage adds to it, one term per lane on
-that anti-diagonal (`sum()`):
-
-```
-stage   lane 0      lane 1      lane 2      lane 3
-  0     +1*1
-  1     +2*2        +1*0
-  2     +3*0        +2*1        +1*0
-  3     +4*0        +3*1        +2*0        +1*1
-  4                 +4*0        +3*1        +2*0
-  5                             +4*1        +3*0
-  6                                         +4*1
-sum       5           5           7           5      = the first popped row above
-```
-
-Lane L starts at stage L and ends at stage L + 3. Row 1 enters a cycle later
-and follows one stage behind. Each row carries its own `sums`, so rows never mix.
-
-<details><summary>Reproduce</summary>
-
-`show matmul` ([show.c](#running-the-examples-on-this-page)) on Spike with
-`tests/tpu/functional/machine.yml` (4 lanes). It calls `k_weight_32`,
-`k_input_32` and `k_pop_32` of `tests/tpu/functional/kernels.S`.
-</details>
-
-### The same three instructions on gem5
-
-`tests/tpu/systolic_full.S` starts with the same three instructions. With
-`tests/tpu/systolic.yml` (4 lanes, queues of 8):
-
-```
-[cp] issue systolic weight push: the first, input queue 0, output queue 0
-[cp] commit systolic weight push: 1 cycles after its issue
-[cp] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
-[cp] commit systolic input push: 1 cycles after its issue
-[cp] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
-[cp] commit systolic pop: 12 cycles after its issue
-```
-
-```
-cycle   0     1     2     3     4     5     6     7     8     9     10    11    12    13    14
-issue   wgt   in(4) pop
-head          wgt   in(4) pop waits at the head of insns() .....................................  takes 4
-row 0                     s0    s1    s2    s3    s4    s5    s6    out
-row 1                           s0    s1    s2    s3    s4    s5    s6    out
-row 2                                 s0    s1    s2    s3    s4    s5    s6    out
-row 3                                       s0    s1    s2    s3    s4    s5    s6    out   ──► visible
-```
-
-- An instruction is accepted into `insns()` at its issue and worked by the
-  head one cycle later ([systolic.hpp:100-101](systolic.hpp#L100-L101)): the weight
-  push's beats are taken at 1, the input push's 4 rows go into the input queue
-  at 2 (the pop's issue line already shows them: `input queue 4`), and the pop
-  waits at the head from 3.
-- A row enters the stages the cycle after it reached the input queue, one a
-  cycle (`array_.push`, [systolic.hpp:114-120](systolic.hpp#L114-L120)), is in
-  them 7 cycles, leaves into the output queue in the next (`out`) and is
-  visible to the pop a cycle after that. The fourth row enters at 6 and is
-  visible at 14.
-- The pop takes exactly `vl` rows, all in one cycle (the default, `whole_`,
-  [systolic.hpp:180-196](systolic.hpp#L180-L196)): at 14, 12 cycles after its
-  issue.
-- A weight push moves no row through the stages. gem5's `SYSTOLIC.rows`
-  counts rows entering the array: 20 for the whole `systolic_full.S` (its 4 +
-  16 input rows), none for its four weight pushes
-  ([Statistics](#statistics-each-units-counters)).
-
-<details><summary>Reproduce</summary>
-
-`systolic_full.S` on `tests/tpu/systolic.yml`, as
-[Running the examples](#running-the-examples-on-this-page) runs a program on
-gem5; `SYSTOLIC.rows` from that run's `stats.txt`.
-</details>
-
-### When the queues fill
-
-`tests/tpu/systolic_stream.S`: a weight push, then ten input pushes of 2 back
-to back into an input queue of 8. The head puts a push's 2 rows in the cycle
-after its issue, or waits until both fit; the queue loses 1 row a cycle from
-cycle 3. Pushes go one a cycle while 2 rows of room are left, then one every
-two cycles, the waiting push `1 in flight` and the next one accepted behind it
-(`insns()` holds 2):
-
-```
-[cp] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
-[cp] issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
-  ... input queue 3, 4, 5, 6, 7, one a cycle ...
-[cp] issue systolic input push: 1 cycles after the last issue, 1 in flight, input queue 6, output queue 0
-[cp] issue systolic input push: 2 cycles after the last issue, 1 in flight, input queue 6, output queue 1
-[cp] issue systolic input push: 2 cycles after the last issue, 1 in flight, input queue 6, output queue 3
-```
-
-The end of `systolic_full.S` pushes 16 rows and pops none until the output
-queue is full. The array stops with 8 rows out, 7 in the stages and 1 waiting
-(`enable`, [systolic.hpp:98](systolic.hpp#L98), [109-116](systolic.hpp#L109-L116)).
-A pop of 4 takes its rows at the head the cycle after its issue; the weight
-push issued in that cycle sees the queue at 4, and the array moves again in
-the cycle after:
-
-```
-[cp] issue systolic weight push: 366 cycles after the last issue, 0 in flight, input queue 1, output queue 8
-[cp] issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8
-[cp] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8
-[cp] commit systolic pop: 1 cycles after its issue
-[cp] issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 4
-```
-
-<details><summary>Reproduce</summary>
-
-`systolic_stream.S` and `systolic_full.S` on `tests/tpu/systolic.yml`. The 366
-is the program's `nop`s.
-</details>
-
-### Every pop takes exactly vl
-
-A pop takes exactly `vl` rows ([systolic.hpp:180-192](systolic.hpp#L180-L192)).
-Two mistakes a program can make, and what happens:
-
-- **Pop more than was pushed.** The pop is accepted and waits at the head.
-  Once nothing can add rows (input queue empty, array idle, fewer rows out than
-  it asks) it is a `fault` ([systolic.hpp:181-185](systolic.hpp#L181-L185)):
-  `tpu: systolic pop: 1 elements asked, 0 computed`. Spike exits 1 as the
-  pop's execute returns; gem5 prints the line and exits 1 when the pop commits.
-- **Push more than you pop.** What a pop leaves stays in the output queue, and
-  the next pop takes it first. Pushing 4 and popping 2, over and over, fills
-  the output queue; the array stops, and a push then waits at the head for
-  good. On gem5 the run reaches its tick limit; on Spike, which runs each
-  instruction to its end, the model ends it:
-  `cp: systolic input push waits, and nothing in its unit moves any more: on Spike, which runs each instruction to its end before the next, it never ends`
-  (`cp::Model::until`, [src/cp.cc](../../src/cp.cc)).
-
-<details><summary>Reproduce</summary>
-
-The Spike message is the `pop` case of `tests/tpu/functional/refused.c`
-(`tests/tpu/functional/run.sh`).
-</details>
-
-### Which weights a row meets
-
-By default (`tpu_systolic_command_queue: 0`) the head of `insns()` moves the
-whole instruction in one cycle, and a row carries the weights that are in the
-register when it is pushed ([systolic.hpp:220-225](systolic.hpp#L220-L225),
-`whole_ && landed_.size() ? landed_.back().weights : nullptr`; `sum` reads
-`row.weights`, [203](systolic.hpp#L203)). A later weight push travels down
-the array behind the rows already in it.
-
-With `tpu_systolic_command_queue: N` the unit has a command queue: an
-instruction is accepted only while none is pending and
-a command slot is free (`valid`, [systolic.hpp:90-92](systolic.hpp#L90-L92)),
-enters an in-order queue of N the cycle after (`enter`,
-[153-157](systolic.hpp#L153-L157)), and the head of that queue works one
-command a cycle, as many rows a cycle as `tpu_systolic_in_rows_per_cycle`
-allows. A row then meets at each stage the weights held at that array advance
-(`met()`, [213-218](systolic.hpp#L213-L218)), and a weight push's beats land
-the cycle after they are taken (`land`, [235-246](systolic.hpp#L235-L246)), so
-a weight push lands on rows still in the array.
-
-The program: weights W, 4 input rows, weights 2W, 4 input rows, two pops of 4.
-
-```
-tpu_systolic_command_queue: 0 (default)        tpu_systolic_command_queue: 4
-first pop                                      first pop
-  lane 0: 5 50 0 3                               lane 0: 5 90 0 6
-  lane 1: 5 50 0 2                               lane 1: 10 100 0 4
-  lane 2: 7 70 1 2                               lane 2: 14 140 2 4
-  lane 3: 5 50 1 2                               lane 3: 10 100 2 4
-second pop                                     second pop
-  lane 0: 10 100 0 6                             lane 0: 10 100 0 6
-  lane 1: 10 100 0 4                             lane 1: 10 100 0 4
-  lane 2: 14 140 2 4                             lane 2: 14 140 2 4
-  lane 3: 10 100 2 4                             lane 3: 10 100 2 4
-```
-
-On the left, the first four rows all use W. On the right, some of their PEs
-already hold 2W: row 1 of lane 0 is 90, neither 50 nor 100.
-
-Three more keys need the queue: `tpu_systolic_in_rows_per_cycle`,
-`tpu_systolic_pop_rows_per_cycle` and `tpu_systolic_weight_waits` (a weight
-push moves only once the array is empty). Given one of them with no queue,
-gem5 stops with:
-
-```
-tpu: machine description: tpu_systolic_command_queue: '0' is no queue: what moves at issue moves whole, and waits for nothing
-```
-
-<details><summary>Reproduce</summary>
-
-`show carry` ([show.c](#running-the-examples-on-this-page)) on Spike, with
-`tests/tpu/functional/machine.yml`, and with that file plus
-`tpu_systolic_command_queue: 4`. The stop: `examples/gem5_se.py` running
-`tests/tpu/sfu.S` with a description of `cp_trace: 1` and
-`tpu_systolic_in_rows_per_cycle: 1` (gem5 exit 1).
-</details>
-
-### Element formats
-
-What an element is rides the push or the pop in its rs1 field, one table at
-every width ([systolic.hpp:131-138](systolic.hpp#L131-L138)):
-
-- e8: 0 an int8, 1 an E4M3 float, 2 an E5M2 float. 3 is refused.
-- e16: 0 a half, 3 a bfloat16. 1 and 2 are refused.
-- e32: 0 a single. 1 to 3 are refused.
-- e64: 0 pushes zeros, and a pop writes singles. 1 to 3 are refused.
-- Any code above 3 is refused.
-
-A refused code is a `fault` as the instruction reaches the head (`wrong`,
-[systolic.hpp:142-149](systolic.hpp#L142-L149)). A pop reads the same table
-and also refuses 3: a bfloat16 result is not modeled. A pop to halves or 8-bit
-floats rounds by `frm`, read through the host
-([systolic.hpp:248-262](systolic.hpp#L248-L262)).
-`tests/tpu/functional/systolic.c` covers every width, both 8-bit floats and
-every value of `frm`.
-
-## Msa: the multi-precision array
-
-The multi-precision array is the systolic array on 32-bit words. A word holds 1
-single, 2 halves or 4 floats of 8 bits, so a column keeps `lanes` times that
-many weights ([msa.hpp:69-72](msa.hpp#L69-L72), [114-127](msa.hpp#L114-L127)).
-It has its own pipeline of `2 x vpu_num_lanes - 1` stages and its own queues,
-sized by the same two keys as the systolic array
-([msa.hpp:36-47](msa.hpp#L36-L47); blocks [173-178](msa.hpp#L173-L178)).
-
-One instruction, `msa push`, serves both operands. Its field (bits 19:15) says
-which:
-
-```
- bit    4          3   2       1   0
-     ┌──────────┬─────────┬──────────┐
-     │ W  or  I │  shift  │  format  │
-     └──────────┴─────────┴──────────┘
- [4]    1 weights, 0 inputs
- [3:2]  how many columns compute: all of them, shifted right by this; the others give 0
- [1:0]  what a word holds: 0 one single, 1 two halves, 2 four E4M3, 3 four E5M2
-
- tests/tpu/msa.S:  sf.vc.iv 0x2, 0x0, v1, -16    field 0b10000: weights, all columns, singles
-                   sf.vc.iv 0x2, 0x0, v1, 0      field 0b00000: inputs of singles
-```
-
-Every instruction is carried out whole at the head of `insns()`, one a cycle
-(`start`, [msa.hpp:88-112](msa.hpp#L88-L112)):
-
-- A weight push writes the matrix as it is carried out; no row enters the
-  stages ([msa.hpp:106-109](msa.hpp#L106-L109)). A weight push of another
-  format or shift empties the matrix.
-- An input push puts `vl` rows into the input queue at once, when all fit.
-  Each row's result is computed as it enters (with the matrix as it is then)
-  and rides the stages to the output queue ([msa.hpp:99-105](msa.hpp#L99-L105),
-  [130-144](msa.hpp#L130-L144)); the array hands a finished row on while the
-  output queue has room ([msa.hpp:54-62](msa.hpp#L54-L62)).
-- A pop waits at the head until `vl` rows are visible, then takes them at
-  once, as singles, halves, or 8-bit floats (E5M2 when its field's [1:0] is 3,
-  E4M3 otherwise), rounded to nearest even.
-- There are `2 x lanes - 1` stages whatever the shift and the format. No
-  hardware says what a reduced width takes; this is the model's choice.
-
-`tests/tpu/msa.S` on gem5 (`tests/tpu/systolic.yml`). The weight push enters
-nothing; the pop, issued the cycle after the input push, waits at the head and
-takes its 4 rows 12 cycles later, as the systolic array's pop does:
-
-```
-[cp] issue msa push: the first, input queue 0, output queue 0
-[cp] commit msa push: 1 cycles after its issue
-[cp] issue msa push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0
-[cp] commit msa push: 1 cycles after its issue
-[cp] issue msa pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
-[cp] commit msa pop: 12 cycles after its issue
-```
-
-Refused, a `fault` at the head (`refusal`, [msa.hpp:76-84](msa.hpp#L76-L84);
-Spike exits 1 as the instruction's execute returns, gem5 as it commits):
-
-- `tpu: msa push: its elements are words of 32 bits, not of 16` (a push at e16)
-- `tpu: msa push: inputs of <n> to a word, weights of <m>` (inputs packed unlike the weights)
-- `tpu: msa push: no column is left of 4 when shifted by 3` (4 lanes, field `0b11100`)
-- `tpu: msa pop: 8 elements asked, 3 computed` (a pop of more than the idle array holds, [msa.hpp:91-93](msa.hpp#L91-L93))
-
-<details><summary>Reproduce</summary>
-
-`msa.S` on `tests/tpu/systolic.yml`. The `words` and `msa-pop` messages are
-cases of `tests/tpu/functional/refused.c`; the shift message is
-`show msa-shift` ([show.c](#running-the-examples-on-this-page)), exit 1. The
-packing message is the format string at [msa.hpp:83](msa.hpp#L83).
 </details>
 
 ## Xlu: the cross-lane unit
@@ -970,24 +604,17 @@ exit code and the text:
 
 ```
 exit 1    tpu: sfu_push: an element of 64 bits is not supported
-exit 1    tpu: systolic pop: 1 elements asked, 0 computed
-exit 1    tpu: systolic input push: no weight was pushed before it
-exit 1    tpu: systolic: format 3 names no element of 8 bits
-exit 1    tpu: systolic pop: a pop to bfloat16 is not modeled
-exit 1    tpu: systolic: format 1 names no element of 32 bits
 exit 201  XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)
 exit 1    tpu: xlu pop: 8 elements asked, 3 left
 exit 1    tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16
-exit 1    tpu: msa pop: 8 elements asked, 3 computed
-exit 1    tpu: msa push: its elements are words of 32 bits, not of 16
 exit 200  MVIN ERROR: Scratchpad address overflow: 0xd0080000
 ```
 
-Five more come from runs of [show.c](#running-the-examples-on-this-page) and
+Four more come from runs of [show.c](#running-the-examples-on-this-page) and
 [mvin.S](#running-the-examples-on-this-page). `show sfu-pop`, a pop with nothing
 pushed, ends with `tpu: sfu_pop: lane 0 has no pushed result left` (exit 1).
-The sections above show the other four: `msa push` with no column left, the
-XLU's mixed kinds and its 65535 elements, and a transfer with no scratchpad.
+The sections above show the other three: the XLU's mixed kinds and its 65535
+elements, and a transfer with no scratchpad.
 
 Other reasons in the code: `sfu_push` or `sfu_pop` on
 elements of other than 32 bits ([sfu.hpp](sfu.hpp)); an
@@ -1024,21 +651,8 @@ Misc and the DMA
   without it is a `fault`.
 - `vpu_spad_base_vaddr` (`0xD0000000`): where the scratchpad starts, written `0x...`.
 
-Systolic and Msa
-- `vpu_num_lanes` (128): the width and height of both arrays (stages
-  `2 x lanes - 1`), and the slots of an XLU exchange; 1 to 65535.
-- `tpu_systolic_queue_entries` (256): the input queue and the output queue of
-  each array; at least 1.
-- `tpu_systolic_command_queue` (0): 0, the head of `insns()` moves the whole
-  instruction. N, a command queue of N worked one command a cycle.
-- `tpu_systolic_in_rows_per_cycle` (no limit): rows a cycle of a push at the
-  command queue's head; needs the queue.
-- `tpu_systolic_pop_rows_per_cycle` (`tpu_systolic_queue_entries`): rows a
-  cycle of a pop; given, it needs the queue.
-- `tpu_systolic_weight_waits` (0): not 0, a weight push moves only once the
-  array is empty; needs the queue.
-
 Xlu
+- `vpu_num_lanes` (128): the lanes, and the slots of an exchange; 1 to 65535.
 - `tpu_xlu_fold_latency_cycles` (10, a placeholder): its stages for a tile whose first
   push is a fold or an exchange; at least 1.
 - `tpu_xlu_move_latency_cycles` (`tpu_xlu_fold_latency_cycles`): its stages for a tile
@@ -1054,8 +668,7 @@ All
 - `cp_trace` (0): not 0, a line at every issue and every commit.
 
 Each unit reads its keys in `configure`: [sfu.hpp:65](sfu.hpp#L65),
-[misc.hpp:47](misc.hpp#L47), [systolic.hpp:63](systolic.hpp#L63),
-[msa.hpp:36](msa.hpp#L36), [xlu.hpp:82](xlu.hpp#L82),
+[misc.hpp:47](misc.hpp#L47), [xlu.hpp:82](xlu.hpp#L82),
 [dma.hpp:24](dma.hpp#L24). A refused value
 is a `cp::ParamError`, which stops the run before anything is issued.
 
@@ -1071,26 +684,19 @@ of a capacity is a unit TOGSim times; the others are plain counts.
 counter                    capacity                   counts
 SFU.instructions           1                          instructions leaving insns()
 MISC.instructions          tpu_misc_issue_width       instructions issued
-SYSTOLIC.rows              1                          rows into the array
-SYSTOLIC.rows_in_flight    0                          rows in the stages, summed over cycles
-MSA.rows                   1                          rows into the array
-MSA.rows_in_flight         0                          rows in the stages, summed over cycles
 XLU.elements               tpu_xlu_elements_per_cycle elements into the stages
 XLU.elements_in_flight     0                          elements in the stages, summed over cycles
 ```
 
-From the `systolic_full.S` run above (gem5 prefixes each line with
-`system.cpu.executeFuncUnits.funcUnits8.`):
+From the `sfu.S` run above (gem5 prefixes each line with
+`system.cpu.executeFuncUnits.funcUnits8.`): its eight pushes and eight pops
+each leave `insns()` once.
 
 ```
-cp.SYSTOLIC.rows                       20
-cp.committed.systolic_input_push       5
-cp.committed.systolic_weight_push      4
-cp.committed.systolic_pop              2
+cp.SFU.instructions                    16
+cp.committed.sfu_push                  8
+cp.committed.sfu_pop                   8
 ```
-
-The `sfu.S` run gives `SFU.instructions 11`; the `msa.S` run `MSA.rows 4`,
-`MSA.rows_in_flight 28` (4 rows, 7 cycles each).
 
 ## Reading cp_trace
 
@@ -1098,11 +704,11 @@ With `cp_trace: 1` the model prints a line at every issue and every commit
 (`cp::Model::trace_issue` and `trace_commit`, [src/cp.cc](../../src/cp.cc)):
 
 ```
-[cp] issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0
-            └────┬─────┘  └─────────────┬──────────────┘  └────┬────┘  └─────────────┬─────────────┘
-          the encoding's    cycles since the previous     issued and       the unit's queues as
-               name            issue, of any unit        not committed  this instruction is accepted
-[cp] commit systolic pop: 12 cycles after its issue
+[cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
+           └──┬──┘  └─────────────┬─────────────┘  └────┬────┘  └─────────────┬─────────────┘
+      the encoding's   cycles since the previous   issued and       the unit's queues as
+            name          issue, of any unit      not committed  this instruction is accepted
+[cp] commit xlu_pop: 8 cycles after its issue
 ```
 
 - The queues are counted as the instruction is accepted into `insns()`: every
@@ -1110,21 +716,18 @@ With `cp_trace: 1` the model prints a line at every issue and every commit
   among them (it is worked a cycle later at the earliest); the rows of the
   instruction before it, worked in that same cycle, are.
 - Which units add the queue fields (`trace_queues`, of a `cp::Unit`,
-  [cp/unit.hpp](../../include/cp/unit.hpp)): `Systolic`
-  and `Msa`, their input and output queue ([systolic.hpp:124-126](systolic.hpp#L124-L126),
-  [msa.hpp:63-65](msa.hpp#L63-L65)); `Xlu`, its input queue and its buffer as
+  [cp/unit.hpp](../../include/cp/unit.hpp)): `Xlu`, its input queue and its buffer as
   "output queue" ([xlu.hpp:143-145](xlu.hpp#L143-L145)); `Sfu`, the EUP's two queues ([sfu.hpp:100-103](sfu.hpp#L100-L103)).
   `Misc` does not override it and adds nothing.
 - The lines do not change what the model answers, and Spike prints none: its
   execute runs the model's `execute` (`cp::Model::execute`, [src/cp.cc](../../src/cp.cc)).
-  `tests/tpu/run.sh` checks the timing of all five units with them.
+  `tests/tpu/run.sh` checks the timing of all three units with them.
 
 ## Where the values come from
 
 The units compute what the Spike they came from computes: riscv-isa-sim branch
-`spike-multi-precision-sa` at ea9ec10 (`spike-fp8` and the multi-precision
-array), and its DMA as of 9f555b4, without the element type `spike-fp8` adds
-to the descriptor. [values.hpp](values.hpp) holds the conversions: halves,
+`spike-multi-precision-sa` at ea9ec10 (which holds `spike-fp8`), and its DMA
+as of 9f555b4, without the element type `spike-fp8` adds to the descriptor. [values.hpp](values.hpp) holds the conversions: halves,
 bfloat16, the two 8-bit floats and how a single narrows to them, and an
 operation's NaN as that Spike's x86 build gives it.
 
@@ -1132,22 +735,20 @@ Where the model differs from that Spike:
 
 - No `SPIKE_DEBUG` or `SPIKE_XLU_DEBUG` prints, and no list of all-zero tiles
   under `SPIKE_DUMP_SPARSE_TILE`.
-- An `msa pop` to halves or 8-bit floats rounds to nearest even whatever `frm`
-  holds. A systolic pop reads `frm`. `sfu_push` and `sfu_pop` compute singles only.
+- `sfu_push` and `sfu_pop` compute singles only.
 
 `tests/tpu/functional/run.sh` checks the values on Spike:
 
-- Byte for byte against what that Spike printed (`from-old-spike.sha256`): the
-  systolic array, `vlane_idx`, the 24 cross-lane operations, the
-  multi-precision array, and 300 DMA descriptors. The same descriptors under
+- Byte for byte against what that Spike printed (`from-old-spike.sha256`):
+  `vlane_idx` and 300 DMA descriptors. The same descriptors under
   `dma_index_key` and a `--base-path` move the same data and write no file.
 - Within 4 ulps of what it printed (`special.from-old-spike.xz`): six of the
   EUP's functions (erf, tanh, sin, cos, log, atan) on 4096 singles a lane;
   `2^x`, `log2` and `1/x` within 4 ulps of the same inputs' values in double
   precision.
-- Against a formula: the EUP (exact), bfloat16 systolic inputs, pack, unpack,
-  and the XLU fold.
-- The 13 refusals [above](#when-the-model-ends-a-run).
+- Against a formula: the EUP (exact), pack, unpack, the f32 minimum and
+  maximum, and the XLU fold and set pattern.
+- The seven refusals of `refused.c` [above](#when-the-model-ends-a-run).
 
 Given that Spike as a fourth argument, `run.sh` also runs it and compares the
 outputs byte by byte.
@@ -1336,8 +937,8 @@ A program of `tests/tpu` on gem5, as the traces on this page were made
 
 ```
 source scripts/sim.sh build
-rv_program tests/tpu/systolic_full.S systolic_full
-gem5_run m5out build/libtpu.so tests/tpu/systolic.yml systolic_full --max-ticks 100000000 | grep '^\[cp\]'
+rv_program tests/tpu/xlu.S xlu
+gem5_run m5out build/libtpu.so tests/tpu/xlu.yml xlu --max-ticks 100000000 | grep '^\[cp\]'
 grep '\.cp\.' m5out/stats.txt                      # the statistics
 ```
 
@@ -1351,7 +952,7 @@ clang --target=riscv64 -march=rv64gcv_xsfvcp -c tests/tpu/functional/kernels.S -
 riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d \
     -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 -Itests/tpu/functional show.c kernels.o -o show
 spike --extlib=build/libtpu.so --isa=rv64gcv_zfh_xcoprocessor \
-    --machine-config=tests/tpu/functional/machine.yml --kernel-addr=2000000:2100000 pk show matmul
+    --machine-config=tests/tpu/functional/machine.yml --kernel-addr=2000000:2100000 pk show xlu
 
 rv_program eup.S eup
 riscv64-unknown-elf-objdump -d eup | awk '/<main>:/,/ret/' | grep sf.vc     # the sfu_push and sfu_pop words
@@ -1401,17 +1002,16 @@ main:
 
 ```c
 // Small value examples for examples/tpu/README.md, on tests/tpu/functional/kernels.S and machine.yml (4 lanes).
-// Usage: show matmul | carry | xlu | pack | <refusal>
+// Usage: show xlu | pack | <refusal>
 #include "common.h"
 
 kernel k_cross_pop_32, k_cross_fold_max, k_cross_fold_sum, k_cross_fold_min, k_cross_fold_argmax, k_cross_fold_argmin,
     k_pack, k_eup_pop_32, k_cross_set_pattern;
-kernel_with k_weight_32, k_input_32, k_pop_32, k_cross_push_32, k_msa_push_32;
+kernel_with k_cross_push_32;
 
 static float *f(unsigned lane, unsigned long off) { return (float *)spad(lane, off); }
 static uint32_t *u(unsigned lane, unsigned long off) { return (uint32_t *)spad(lane, off); }
 
-#define W 0ul
 #define X 4096ul
 #define Y 8192ul
 #define P 12288ul
@@ -1433,40 +1033,9 @@ static void print_words(const char *what, unsigned long n) {
   }
 }
 
-// weights: lane L's register holds W[L][0..3]; inputs: lane L's register holds element L of rows 0..3
-static const float WEIGHTS[4][4] = {{1, 2, 0, 0}, {0, 1, 1, 0}, {0, 0, 1, 1}, {1, 0, 0, 1}};
-static const float ROWS[4][4] = {{1, 2, 3, 4}, {10, 20, 30, 40}, {0, 0, 0, 1}, {1, 1, 1, 1}};
-
-static void load(const float w[4][4]) {
-  for (unsigned lane = 0; lane < LANES; lane++)
-    for (unsigned k = 0; k < 4; k++) f(lane, W)[k] = w[lane][k];
-}
-static void inputs(void) {
-  for (unsigned lane = 0; lane < LANES; lane++)
-    for (unsigned i = 0; i < 4; i++) f(lane, X)[i] = ROWS[i][lane];
-}
-
 int main(int argc, char **argv) {
   const char *which = argc == 2 ? argv[1] : "";
-  if (!strcmp(which, "matmul")) {
-    load(WEIGHTS), inputs();
-    k_weight_32(spad(0, W), 0, 4, 0, 0);
-    k_input_32(spad(0, X), 0, 4, 0, 0);
-    k_pop_32(0, spad(0, Y), 4, 0, 0);
-    print_rows("pop: element i of lane L is row i's sum for output lane L", 4);
-  } else if (!strcmp(which, "carry")) {
-    static const float TWICE[4][4] = {{2, 4, 0, 0}, {0, 2, 2, 0}, {0, 0, 2, 2}, {2, 0, 0, 2}};
-    load(WEIGHTS), inputs();
-    k_weight_32(spad(0, W), 0, 4, 0, 0);
-    k_input_32(spad(0, X), 0, 4, 0, 0);
-    load(TWICE);
-    k_weight_32(spad(0, W), 0, 4, 0, 0);
-    k_input_32(spad(0, X), 0, 4, 0, 0);
-    k_pop_32(0, spad(0, Y), 4, 0, 0);
-    print_rows("first pop (rows pushed before the second weight push)", 4);
-    k_pop_32(0, spad(0, Y), 4, 0, 0);
-    print_rows("second pop (rows pushed after it)", 4);
-  } else if (!strcmp(which, "xlu")) {
+  if (!strcmp(which, "xlu")) {
     for (unsigned lane = 0; lane < LANES; lane++)
       for (unsigned k = 0; k < 4; k++) u(lane, X)[k] = 10 * lane + k, u(lane, P)[k] = LANES - 1 - lane;
     for (unsigned lane = 0; lane < LANES; lane++) memcpy(u(lane, Y), u(lane, X), 16);
@@ -1512,12 +1081,10 @@ int main(int argc, char **argv) {
   } else if (!strcmp(which, "xlu-kind")) {
     k_cross_push_32(spad(0, X), 0, 4, 0, 0);
     k_cross_fold_sum(spad(0, X), 0, 4);
-  } else if (!strcmp(which, "msa-shift")) {
-    k_msa_push_32(spad(0, X), 0, 1, 16 | 12, 0);
   } else if (!strcmp(which, "sfu-pop")) {
     k_eup_pop_32(0, spad(0, Y), 64);
   } else {
-    puts("usage: show matmul | carry | xlu | pack | xlu-65535 | xlu-kind | msa-shift | sfu-pop");
+    puts("usage: show xlu | pack | xlu-65535 | xlu-kind | sfu-pop");
     return 2;
   }
   puts("it ran");

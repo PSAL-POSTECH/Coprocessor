@@ -28,7 +28,7 @@ times() { grep -Fxc "[cp] $2" "$BUILD/tpu-$1.gem5.log"; }
 
 lines() { grep -c "^\[cp\] $2 " "$BUILD/tpu-$1.gem5.log"; }
 
-for program in sfu removed one_cycle systolic_stream systolic_full msa xlu xlu_fold xlu_pattern loads addresses; do
+for program in sfu removed one_cycle xlu xlu_fold xlu_pattern loads addresses; do
   rv_program "$HERE/$program.S" "$BUILD/tpu-$program" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 printf 'cp_trace: 1\ntpu_sfu_latency_cycles: 4\n' > "$BUILD/tpu-latency-4.yml"
@@ -37,7 +37,7 @@ printf 'tpu_sfu_latency_cycles: 0\n' > "$BUILD/tpu-latency-0.yml"
 echo "-- the counters, with no simulator"
 "$BUILD/tpu_ports" "$BUILD/libtpu.so" > "$BUILD/tpu-ports.log" 2>&1
 rc[ports]=$?
-report "exit ${rc[ports]}, $(grep -c '^PASS' "$BUILD/tpu-ports.log") passed" "exit 0, 17 passed" \
+report "exit ${rc[ports]}, $(grep -c '^PASS' "$BUILD/tpu-ports.log") passed" "exit 0, 6 passed" \
   "tpu_ports: each component's counters count what the cases worked out by hand say (tpu-ports.log)"
 
 echo "-- special-function unit"
@@ -62,46 +62,6 @@ report "exit ${rc[sfu]}, $(eup_timing sfu 8 12)" "exit 0, $EUP_TIMING" \
   "gem5 issues five sfu_push one per cycle, each committing the cycle after (its row is queued); the pop of the first waits 8 cycles for its row, which enters the EUP the cycle after the queue and leaves 10 later; down a chain of three, a pop commits 1 + 10 + 1 cycles after its issue and its reader, the next push, is issued then"
 report "exit ${rc[latency-4]}, $(eup_timing latency-4 2 6)" "exit 0, $EUP_TIMING_4" \
   "gem5 follows tpu_sfu_latency_cycles: 4 from the machine description: each pop of the chain commits 1 + 4 + 1 cycles after its issue"
-
-echo "-- systolic array, 4 lanes: 7 slots, queues of 8"
-on_gem5 systolic_stream systolic_stream "$HERE/systolic.yml"
-on_gem5 systolic_full systolic_full "$HERE/systolic.yml"
-
-delay=$(said systolic_full "issue systolic weight push: the first, input queue 0, output queue 0" \
-  "issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0" \
-  "issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0")
-report "exit ${rc[systolic_full]}, lines $delay, commits $(times systolic_full "commit systolic pop: 12 cycles after its issue")" \
-  "exit 0, lines 3, commits 1" \
-  "a pop of four is issued the cycle after its push of four, with the four rows in the input queue, and commits when the fourth is in the output queue, 4 + 7 + 1 cycles after"
-
-pushes=("issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0")
-for entries in 2 3 4 5 6 7; do
-  pushes+=("issue systolic input push: 1 cycles after the last issue, 0 in flight, input queue $entries, output queue 0")
-done
-pushes+=("issue systolic input push: 1 cycles after the last issue, 1 in flight, input queue 6, output queue 0")
-for entries in 1 3; do
-  pushes+=("issue systolic input push: 2 cycles after the last issue, 1 in flight, input queue 6, output queue $entries")
-done
-stream="$(said systolic_stream "${pushes[@]}") of $(lines systolic_stream issue)"
-report "exit ${rc[systolic_stream]}, lines $stream" "exit 0, lines 10 of 11" \
-  "pushes of two are issued one per cycle while the input queue has room (the rows of the push before are in it), then one every two cycles behind the push waiting at the head, as the array drains"
-
-full=$(said systolic_full \
-  "issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8" \
-  "issue systolic pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 8" \
-  "issue systolic weight push: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 4")
-report "lines $full of $(lines systolic_full issue)" "lines 3 of 11" \
-  "with the output queue full the array stops; the pop takes its four rows at the head the cycle after its issue, and the array moves again in the cycle after that"
-
-echo "-- multi-precision array, 4 lanes: 7 slots, queues of 8"
-on_gem5 msa msa "$HERE/systolic.yml"
-
-delay=$(said msa "issue msa push: the first, input queue 0, output queue 0" \
-  "issue msa push: 1 cycles after the last issue, 0 in flight, input queue 0, output queue 0" \
-  "issue msa pop: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 0")
-report "exit ${rc[msa]}, lines $delay of $(lines msa issue), commits $(times msa "commit msa pop: 12 cycles after its issue")" \
-  "exit 0, lines 3 of 3, commits 1" \
-  "a weight push enters nothing, and a pop of four is issued the cycle after the input push of four and commits 4 + 7 + 1 cycles after, as the fourth row is in the output queue"
 
 echo "-- cross-lane unit: a delay line of 3 slots, an input queue of 8, a buffer of any tile"
 on_gem5 xlu xlu "$HERE/xlu.yml"
@@ -162,12 +122,11 @@ one_cycle=()
 for name in vlane_idx compute dma_config_desc dma_index_key mvin mvin2 mvin3 mvout; do
   one_cycle+=("commit $name: 1 cycles after its issue")
 done
-drained=$(times one_cycle \
-  "issue systolic weight push: 12 cycles after the last issue, 0 in flight, input queue 0, output queue 0")
+drained=$(times one_cycle "issue sfu_push: 12 cycles after the last issue, 0 in flight, input queue 0, output queue 0")
 commits="$(said one_cycle "${one_cycle[@]}") of $(lines one_cycle commit)"
 report "exit ${rc[one_cycle]}, behind an empty model $drained, commits $commits" \
   "exit 0, behind an empty model 1, commits 8 of 11" \
-  "gem5 takes each custom-2 and DMA instruction of tpu::Misc and commits it one cycle after its issue (the weight push reading the pop's result is issued 12 after it)"
+  "gem5 takes each custom-2 and DMA instruction of tpu::Misc and commits it one cycle after its issue (the sfu_push reading the pop's result is issued 12 after it)"
 
 echo "-- the model"
 on_gem5 latency-0 sfu "$BUILD/tpu-latency-0.yml"

@@ -1008,7 +1008,7 @@ entry `{group, name, capacity}` each ([`coprocessor.h:57-64`](include/coprocesso
 `group` the unit's name, then one entry per encoding in group
 `committed` with capacity 0, its commits. gem5 prints each as one scalar,
 `system.cpu.executeFuncUnits.funcUnits<N>.cp.<group>.<name>`, every character
-outside `[A-Za-z0-9_]` turned into `_` ("systolic input push" is `systolic_input_push`), `N`
+outside `[A-Za-z0-9_]` turned into `_` ("array push" is `array_push`), `N`
 the accelerator unit's place in the pool (8 in the fixture).
 
 | counter | capacity | read as |
@@ -1184,9 +1184,9 @@ adapters/spike/           what the Spike branch does; its code is in the Spike r
 adapters/gem5/            what the gem5 branch does; its code is in the gem5 repository
 examples/print_args/      the first example: a model, a program, a machine description,
                           and a script that runs both simulators
-examples/tpu/             libtpu.so: five cp units (the EUP, one-cycle
-                          and DMA instructions, systolic array, cross-lane unit,
-                          multi-precision array); also the matrix unit the next two use
+examples/tpu/             libtpu.so: three cp units (the EUP, one-cycle
+                          and DMA instructions, cross-lane unit); also the matrix
+                          unit the next two use
 examples/tpu/gem5/        the gem5 machine the tpu example is measured on: PyTorchSim's
                           CPU and memory configuration
 examples/tpuv6e/          libtpuv6e.so: the tpu example's EUP, one-cycle and
