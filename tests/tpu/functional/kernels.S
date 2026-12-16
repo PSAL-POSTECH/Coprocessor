@@ -66,59 +66,6 @@ k_eup_pop_32:
     mv      a0, t0
     ret
 
-# The systolic array: a push of the source, and a pop into the destination, which keeps what the pop leaves.
-# a3 = what an element is, the number that rides the instruction in its rs1 field: 0 to 3.
-.macro systolic_push name, sew, p
-    .globl \name
-\name:
-    vsetvli t0, a2, e\sew, m2, ta, ma
-    vle\sew\().v v8, (a0)
-    la      t1, 1f
-    slli    t3, a3, 3
-    add     t1, t1, t3
-    jr      t1
-1:  sf.vc.iv \p, 0x0, v8, 0
-    j       2f
-    sf.vc.iv \p, 0x0, v8, 1
-    j       2f
-    sf.vc.iv \p, 0x0, v8, 2
-    j       2f
-    sf.vc.iv \p, 0x0, v8, 3
-    j       2f
-2:  mv      a0, t0
-    ret
-.endm
-.macro systolic_pop name, sew
-    .globl \name
-\name:
-    vsetvli t0, a2, e\sew, m2, ta, ma
-    vle\sew\().v v16, (a1)
-    la      t1, 1f
-    slli    t3, a3, 3
-    add     t1, t1, t3
-    jr      t1
-1:  sf.vc.v.i 0x2, 0x0, v16, 0
-    j       2f
-    sf.vc.v.i 0x2, 0x0, v16, 1
-    j       2f
-    sf.vc.v.i 0x2, 0x0, v16, 2
-    j       2f
-    sf.vc.v.i 0x2, 0x0, v16, 3
-    j       2f
-2:  vse\sew\().v v16, (a1)
-    mv      a0, t0
-    ret
-.endm
-.irp sew, 8, 16, 32, 64
-    systolic_push k_input_\sew, \sew, 0x0
-    systolic_push k_weight_\sew, \sew, 0x1
-    systolic_pop k_pop_\sew, \sew
-.endr
-    .globl k_compute
-k_compute:
-    sf.vc.i 0x1, 0, 0, 4
-    ret
-
 # The cross-lane unit. A group holds 64 elements at every width, so a pattern of 64 words fits its own group.
 # a3 = the operation, 0 to 23: the field of the push.
 .macro cross_operations form, operand
@@ -179,52 +126,6 @@ k_cross_load:
     sf.vc.iv 0x3, 0, v8, -8
     mv      a0, t0
     ret
-
-# The multi-precision array. a3 = the field of the instruction, 0 to 31 for a push and 0 to 3 for a pop.
-.macro msa_push name, sew
-    .globl \name
-\name:
-    vsetvli t0, a2, e\sew, m2, ta, ma
-    vle\sew\().v v8, (a0)
-    la      t1, 1f
-    slli    t3, a3, 3
-    add     t1, t1, t3
-    jr      t1
-1:
-  .irp field, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-    sf.vc.iv 0x2, 0, v8, \field
-    j       2f
-  .endr
-  .irp field, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
-    sf.vc.iv 0x2, 0, v8, \field-32
-    j       2f
-  .endr
-2:  mv      a0, t0
-    ret
-.endm
-.macro msa_pop name, sew
-    .globl \name
-\name:
-    vsetvli t0, a2, e\sew, m2, ta, ma
-    vle\sew\().v v16, (a1)
-    la      t1, 1f
-    slli    t3, a3, 3
-    add     t1, t1, t3
-    jr      t1
-1:
-  .irp field, 0, 1, 2, 3
-    sf.vc.v.i 0x3, 0, v16, \field
-    j       2f
-  .endr
-2:  vse\sew\().v v16, (a1)
-    mv      a0, t0
-    ret
-.endm
-    msa_push k_msa_push_32, 32
-    msa_push k_msa_push_16, 16
-    msa_pop k_msa_pop_8, 8
-    msa_pop k_msa_pop_16, 16
-    msa_pop k_msa_pop_32, 32
 
 # vlane_idx at an element width: a1 receives a3 doublewords of the group it wrote into, which was 0.
 .macro lane_index name, sew

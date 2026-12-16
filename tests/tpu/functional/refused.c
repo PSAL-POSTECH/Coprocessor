@@ -2,8 +2,7 @@
 #include "common.h"
 
 kernel k_eup_push_16, k_eup_push_64, k_cross_pop_32, k_cross_fold_sum_16, k_eup_push_9_32;
-kernel_with k_pop_16, k_pop_32, k_input_16, k_input_32, k_weight_8, k_weight_16, k_weight_32, k_cross_push_32, k_msa_push_16,
-    k_msa_push_32, k_msa_pop_32;
+kernel_with k_cross_push_32;
 
 // One row of four words along the split axis, a word per lane.
 static struct {
@@ -31,20 +30,6 @@ int main(int argc, char **argv) {
     k_eup_push_64(spad(0, 0), 0, 1);
   } else if (!strcmp(which, "eup-function")) {  // a push whose field names no function
     k_eup_push_9_32(spad(0, 0), 0, 1);
-  } else if (!strcmp(which, "pop")) {         // a pop of what was never computed
-    k_pop_32(0, spad(0, 0), 1, 0, 0);
-  } else if (!strcmp(which, "input")) {       // an input with no weights
-    k_input_32(spad(0, 0), 0, 1, 0, 0);
-  } else if (!strcmp(which, "format")) {      // a byte under rs1 3, which names a bfloat16
-    k_weight_8(spad(0, 0), 0, 1, 3, 0);
-  } else if (!strcmp(which, "bf16-pop")) {    // a pop to bfloat16, which the model does not round to
-    k_weight_16(spad(0, 0), 0, 1, 0, 0);
-    k_input_16(spad(0, 0), 0, 1, 0, 0);
-    k_pop_16(0, spad(0, 0), 1, 3, 0);
-  } else if (!strcmp(which, "pop-format")) {  // a pop of singles under rs1 1, which names an E4M3
-    k_weight_32(spad(0, 0), 0, 1, 0, 0);
-    k_input_32(spad(0, 0), 0, 1, 0, 0);
-    k_pop_32(0, spad(0, 0), 1, 1, 0);
   } else if (!strcmp(which, "pattern")) {     // a shuffle by a pattern that was never given
     k_cross_push_32(spad(0, 0), 0, 1, 16, 0);
     k_cross_pop_32(0, spad(0, 0), 1);
@@ -53,17 +38,11 @@ int main(int argc, char **argv) {
     k_cross_pop_32(0, spad(0, 0), 8);
   } else if (!strcmp(which, "bf16-sum")) {    // a fold the v6e has no bf16 form of: its lane sum is taken in f32
     k_cross_fold_sum_16(spad(0, 0), 0, 4);
-  } else if (!strcmp(which, "msa-pop")) {     // a multi-precision pop of more than was computed
-    k_msa_push_32(spad(0, 0), 0, 3, 0, 0);
-    k_msa_pop_32(0, spad(0, 0), 8, 0, 0);
-  } else if (!strcmp(which, "words")) {       // a push to the multi-precision array of anything but words
-    k_msa_push_16(spad(0, 0), 0, 1, 0, 0);
   } else if (!strcmp(which, "overflow")) {    // a transfer to the end of a lane's scratchpad
     DMA(7, &row, &row);
     DMA(2, memory, spad(0, LANE_BYTES));
   } else {
-    puts("usage: refused halves | doubles | eup-function | pop | input | format | bf16-pop | pop-format | pattern | xlu-pop | msa-pop | words | "
-         "overflow");
+    puts("usage: refused halves | doubles | eup-function | pattern | xlu-pop | bf16-sum | overflow");
     return 2;
   }
   puts("it ran");

@@ -801,6 +801,8 @@ registration. `cp_add_model(exp_unit examples/exp_unit/exp_unit.cc)` in
 
 #include "cp.hpp"
 
+#include "../required.hpp"
+
 namespace {
 
 class ExpUnit : public cp::Unit {
@@ -812,7 +814,8 @@ class ExpUnit : public cp::Unit {
   }
 
   void configure(const cp::Params &params) override {
-    const uint64_t latency = params.uint("exp_unit_latency_cycles", 10);
+    const uint64_t latency =
+        examples::required(params, "exp_unit_latency_cycles", "the pipeline's depth");
     if (latency == 0) throw cp::ParamError("exp_unit_latency_cycles", "0", "is not a pipeline depth: at least 1");
     pipe_.configure(latency, 1);  // latency L, a new row every cycle
   }
@@ -858,11 +861,13 @@ CP_REGISTER_MODEL(ExpModel)
 The order inside `cycle` is the thing to notice: a finished `vexp` leaves the
 pipeline before the next enters, so the pipeline never holds.
 
-With no machine description L is its default, 10. `timing_probe` (one
-instruction at a time, each ticked until it is ready):
+L has no default: `examples/required.hpp` refuses a machine description
+without the key. `timing_probe` takes the description as `key=value`
+arguments; with L = 10 (one instruction at a time, each ticked until it is
+ready):
 
 ```
-$ build/timing_probe build/libexp_unit.so 2c00305b 3
+$ build/timing_probe build/libexp_unit.so 2c00305b 3 exp_unit_latency_cycles=10
 insn 0: issued at 0, committed at 11
 insn 1: issued at 11, committed at 22
 insn 2: issued at 22, committed at 33
@@ -885,7 +890,7 @@ descriptor as gem5 does: A ready at 4, B at 5):
 ### A pipeline, cycle by cycle
 
 The EUP of the tpu model's SFU is one `Pipeline` of
-`tpu_sfu_latency_cycles` (10) stages, with a `Queue` before it and one after
+`tpu_sfu_latency_cycles` stages (10 in `tests/tpu/functional/machine.yml`), with a `Queue` before it and one after
 ([`examples/tpu/sfu.hpp:229-231`](examples/tpu/sfu.hpp)). At the head
 of `insns()`, `sfu_push` pushes its register into `eup_input`; the unit
 issues queued registers into the EUP one a cycle and moves finished ones into
@@ -1008,7 +1013,7 @@ entry `{group, name, capacity}` each ([`coprocessor.h:57-64`](include/coprocesso
 `group` the unit's name, then one entry per encoding in group
 `committed` with capacity 0, its commits. gem5 prints each as one scalar,
 `system.cpu.executeFuncUnits.funcUnits<N>.cp.<group>.<name>`, every character
-outside `[A-Za-z0-9_]` turned into `_` ("systolic input push" is `systolic_input_push`), `N`
+outside `[A-Za-z0-9_]` turned into `_` ("array push" is `array_push`), `N`
 the accelerator unit's place in the pool (8 in the fixture).
 
 | counter | capacity | read as |
@@ -1047,7 +1052,7 @@ The ExpUnit model, once `cp_add_model(exp_unit ...)` is in `CMakeLists.txt`
 and the file above is at `examples/exp_unit/exp_unit.cc`:
 
 ```
-build/timing_probe build/libexp_unit.so 2c00305b 3
+build/timing_probe build/libexp_unit.so 2c00305b 3 exp_unit_latency_cycles=10
 ```
 
 The EUP programs, each `main:` then `li t0, 8` and a `vsetvli` (`e32`, or `e16`
@@ -1184,9 +1189,9 @@ adapters/spike/           what the Spike branch does; its code is in the Spike r
 adapters/gem5/            what the gem5 branch does; its code is in the gem5 repository
 examples/print_args/      the first example: a model, a program, a machine description,
                           and a script that runs both simulators
-examples/tpu/             libtpu.so: five cp units (the EUP, one-cycle
-                          and DMA instructions, systolic array, cross-lane unit,
-                          multi-precision array); also the matrix unit the next two use
+examples/tpu/             libtpu.so: three cp units (the EUP, one-cycle
+                          and DMA instructions, cross-lane unit); also the matrix
+                          unit the next two use
 examples/tpu/gem5/        the gem5 machine the tpu example is measured on: PyTorchSim's
                           CPU and memory configuration
 examples/tpuv6e/          libtpuv6e.so: the tpu example's EUP, one-cycle and

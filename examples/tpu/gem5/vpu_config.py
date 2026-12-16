@@ -1,5 +1,5 @@
 # The tpu machine's CPU and its functional unit pool: PyTorchSim's gem5_script/vpu_config.py on the gem5 of branch vcix.
-# MinorVALU and vliw_pool are a VLIW TPU's: a model's machine (examples/<model>/gem5) gives its count of VALU slots.
+# split_pool is the generic machine's pool, vliw_pool a VLIW TPU's.
 import m5
 from m5.objects import *
 
@@ -34,7 +34,6 @@ class MinorVecAdder(MinorFU):
             "SimdBf16Cmp",
         ]
     )
-    opLat = 1
     unit = "Vpu"
 
 class MinorVecMultiplier(MinorFU):
@@ -55,7 +54,6 @@ class MinorVecMultiplier(MinorFU):
             "SimdBf16DotProd",
         ]
     )
-    opLat = 1
     unit = "Vpu"
 
 class MinorVecDivider(MinorFU):
@@ -65,7 +63,6 @@ class MinorVecDivider(MinorFU):
             "SimdFloatDiv",
         ]
     )
-    opLat = 1
     unit = "Vpu"
 
 class MinorVecReduce(MinorFU):
@@ -78,7 +75,6 @@ class MinorVecReduce(MinorFU):
             "SimdFloatReduceCmp",
         ]
     )
-    opLat = 1
     unit = "Vpu"
 
 class MinorVecLdStore(MinorFU):
@@ -102,7 +98,6 @@ class MinorVecLdStore(MinorFU):
             "SimdStrideSegmentedStore",
         ]
     )
-    opLat = 1
 
 class MinorVecMisc(MinorFU):
     opClasses = minorMakeOpClassSet(
@@ -117,7 +112,6 @@ class MinorVecMisc(MinorFU):
             "SimdBf16Cvt",
         ]
     )
-    opLat = 1
 
 class MinorVecConfig(MinorFU):
     opClasses = minorMakeOpClassSet(
@@ -125,100 +119,9 @@ class MinorVecConfig(MinorFU):
             "SimdConfig",
         ]
     )
-    opLat = 1
-
-class MinorCustomIntFU(MinorDefaultIntFU):
-    opLat = 1
-
-class MinorCustomIntDivFU(MinorDefaultIntDivFU):
-    opLat = 1
-
-class MinorCustomIntMulFU(MinorDefaultIntMulFU):
-    opLat = 1
-
-class MinorCustomPredFU(MinorDefaultPredFU):
-    opLat = 1
-
-class MinorCustomMemFU(MinorDefaultMemFU):
-    opLat = 1
-
-class MinorCustomMiscFU(MinorDefaultMiscFU):
-    opLat = 1
-
-class MinorCustomFUPool(MinorFUPool):
-    funcUnits = [
-        # Scalar unit
-        MinorFPUnit(),
-        MinorCustomIntFU(),
-        MinorCustomIntFU(),
-        MinorCustomIntMulFU(),
-        MinorCustomIntDivFU(),
-        MinorCustomPredFU(),
-        MinorCustomMemFU(),
-        MinorCustomMiscFU(),
-
-        # Scalar unit
-        MinorFPUnit(),
-        MinorCustomIntFU(),
-        MinorCustomIntFU(),
-        MinorCustomIntMulFU(),
-        MinorCustomIntDivFU(),
-        MinorCustomPredFU(),
-        MinorCustomMemFU(),
-        MinorCustomMiscFU(),
-
-        # Accelerator: the script names its model
-        MinorCoprocessorFU(),
-
-        # Vector
-        MinorVecConfig(),
-        MinorVecConfig(),
-        MinorVecMisc(),
-        MinorVecMisc(),
-        MinorVecLdStore(),
-        MinorVecLdStore(),
-
-        # Vector ALU0
-        MinorVecAdder(),
-        MinorVecMultiplier(),
-        MinorVecDivider(),
-        MinorVecReduce(),
-
-        # Vector ALU1
-        MinorVecAdder(),
-        MinorVecMultiplier(),
-        MinorVecDivider(),
-        MinorVecReduce(),
-
-        # Vector
-        MinorVecConfig(),
-        MinorVecConfig(),
-        MinorVecMisc(),
-        MinorVecMisc(),
-        MinorVecLdStore(),
-        MinorVecLdStore(),
-
-        # Vector ALU0
-        MinorVecAdder(),
-        MinorVecMultiplier(),
-        MinorVecDivider(),
-        MinorVecReduce(),
-
-        # Vector ALU1
-        MinorVecAdder(),
-        MinorVecMultiplier(),
-        MinorVecDivider(),
-        MinorVecReduce(),
-
-        # A fifth and a sixth integer unit, which the original does not have: a compensation for RVV loads having no
-        # immediate offset, not a fact of the v6e (examples/tpu/README.md, "Two more integer units"). Last, so that
-        # every unit before them keeps its index in the statistics (funcUnits16 is the accelerator).
-        MinorCustomIntFU(),
-        MinorCustomIntFU(),
-    ]
 
 # A VALU slot of a VLIW TPU, where any vector ALU op takes any VALU slot: every vector ALU op class of the adder,
-# multiplier, divider, reduction and misc units above (vmv, vslide, vrgather, cvt, merge, sgnj), each opLat 1 as there.
+# multiplier, divider, reduction and misc units above (vmv, vslide, vrgather, cvt, merge, sgnj).
 class MinorVALU(MinorFU):
     opClasses = minorMakeOpClassSet(
         [
@@ -263,46 +166,79 @@ class MinorVALU(MinorFU):
             "SimdFloatReduceCmp",
         ]
     )
-    opLat = 1
     unit = "Vpu"
 
-def _scalar_unit():
-    return [MinorFPUnit(), MinorCustomIntFU(), MinorCustomIntFU(), MinorCustomIntMulFU(), MinorCustomIntDivFU(),
-            MinorCustomPredFU(), MinorCustomMemFU(), MinorCustomMiscFU()]
+def fu(value, cls, key):
+    return cls(opLat=value(key, f"opLat of {cls.__name__}"))
 
-def _vector_unit(valus):
-    return [MinorVecConfig(), MinorVecConfig(), MinorVecLdStore(), MinorVecLdStore()] + [MinorVALU() for _ in range(valus)]
+# A scalar unit: FP, two Int, IntMul, IntDiv, Pred, Mem and Misc.
+def _scalar_unit(value):
+    return [fu(value, MinorFPUnit, "vpu_scalar_fp_latency_cycles"),
+            fu(value, MinorDefaultIntFU, "vpu_scalar_int_latency_cycles"),
+            fu(value, MinorDefaultIntFU, "vpu_scalar_int_latency_cycles"),
+            fu(value, MinorDefaultIntMulFU, "vpu_scalar_int_mul_latency_cycles"),
+            fu(value, MinorDefaultIntDivFU, "vpu_scalar_int_div_latency_cycles"),
+            fu(value, MinorDefaultPredFU, "vpu_scalar_pred_latency_cycles"),
+            fu(value, MinorDefaultMemFU, "vpu_scalar_mem_latency_cycles"),
+            fu(value, MinorDefaultMiscFU, "vpu_scalar_misc_latency_cycles")]
 
-# vliw_pool <valus>: the pool above with its vector ALUs replaced by valus MinorVALUs, half in each vector group, and the
-# fifth and sixth integer units last (examples/tpu/README.md, "Two more integer units"); funcUnits16 is the accelerator.
-# The VALUs are funcUnits21.. and from 25 + valus / 2 (21, 22, 27 and 28 of four; 21 and 26 of two).
-def vliw_pool(valus):
-    if valus < 2 or valus % 2:
-        raise ValueError(f"vliw_pool: {valus} VALUs is not an even count of at least 2")
-    return MinorFUPool(funcUnits=_scalar_unit() + _scalar_unit() + [MinorCoprocessorFU()] + _vector_unit(valus // 2)
-                       + _vector_unit(valus // 2) + [MinorCustomIntFU(), MinorCustomIntFU()])
+def _half(value, key, what):
+    n = value(key, what)
+    if n < 2 or n % 2:
+        raise ValueError(f"{key}: {n} is not an even count of at least 2")
+    return n // 2
 
-class RiscvVPU(RiscvMinorCPU):
-    fetch1FetchLimit = 8
-    decodeInputWidth = 8
-    fetch1ToFetch2BackwardDelay = 0
-    fetch2InputBufferSize = 8
-    decodeInputBufferSize = 8
-    decodeInputWidth = 8
-    executeInputBufferSize = 128
-    executeInputWidth = 12
-    executeIssueLimit = 12
-    executeCommitLimit = 12
+# The extra integer units are last, so that every unit before them keeps its index in the statistics.
+def _pool(value, vector_group):
+    scalar = []
+    for _ in range(value("vpu_scalar_units", "scalar units of the pool")):
+        scalar += _scalar_unit(value)
+    extra = [fu(value, MinorDefaultIntFU, "vpu_scalar_int_latency_cycles")
+             for _ in range(value("vpu_extra_int_units", "integer units after the vector groups"))]
+    return MinorFUPool(funcUnits=scalar + [MinorCoprocessorFU()] + vector_group() + vector_group() + extra)
 
-    # Memory
-    executeMemoryIssueLimit = 8
-    executeMemoryCommitLimit = 8
-    executeMaxAccessesInMemory = 8
-    executeLSQMaxStoreBufferStoresPerCycle = 8
-    executeLSQTransfersQueueSize = 8
-    executeLSQStoreBufferSize = 8
-    # Two loads or stores enter the LSQ's request (address translation) queue together; gem5's default and the
-    # original's is one.
-    executeLSQRequestsQueueSize = 2
+def split_pool(value):
+    alus = _half(value, "vpu_vector_alus", "vector ALUs (Adder, Multiplier, Divider, Reduce) of the pool")
+    def group():
+        config = [fu(value, MinorVecConfig, "vpu_vector_config_latency_cycles") for _ in range(2)]
+        misc = [fu(value, MinorVecMisc, "vpu_vector_misc_latency_cycles") for _ in range(2)]
+        ldst = [fu(value, MinorVecLdStore, "vpu_vector_load_store_latency_cycles") for _ in range(2)]
+        alu = []
+        for _ in range(alus):
+            alu += [fu(value, MinorVecAdder, "vpu_vector_add_latency_cycles"),
+                    fu(value, MinorVecMultiplier, "vpu_vector_mul_latency_cycles"),
+                    fu(value, MinorVecDivider, "vpu_vector_div_latency_cycles"),
+                    fu(value, MinorVecReduce, "vpu_vector_reduce_latency_cycles")]
+        return config + misc + ldst + alu
+    return _pool(value, group)
 
-    executeFuncUnits = MinorCustomFUPool()
+# Of two scalar units, the VALUs are funcUnits21.. and from 25 + valus / 2 (21, 22, 27 and 28 of four; 21 and 26 of two).
+def vliw_pool(value):
+    valus = _half(value, "vpu_valu_slots", "VALU slots of the pool")
+    def group():
+        return ([fu(value, MinorVecConfig, "vpu_vector_config_latency_cycles") for _ in range(2)]
+                + [fu(value, MinorVecLdStore, "vpu_vector_load_store_latency_cycles") for _ in range(2)]
+                + [fu(value, MinorVALU, "vpu_valu_latency_cycles") for _ in range(valus)])
+    return _pool(value, group)
+
+CORE = (
+    ("vpu_fetch_lines_in_flight", "fetch1FetchLimit"),
+    ("vpu_fetch_backward_delay_cycles", "fetch1ToFetch2BackwardDelay"),
+    ("vpu_fetch_buffer_entries", "fetch2InputBufferSize"),
+    ("vpu_decode_buffer_entries", "decodeInputBufferSize"),
+    ("vpu_decode_width", "decodeInputWidth"),
+    ("vpu_execute_buffer_entries", "executeInputBufferSize"),
+    ("vpu_execute_width", "executeInputWidth"),
+    ("vpu_issue_width", "executeIssueLimit"),
+    ("vpu_commit_width", "executeCommitLimit"),
+    ("vpu_memory_issue_width", "executeMemoryIssueLimit"),
+    ("vpu_memory_commit_width", "executeMemoryCommitLimit"),
+    ("vpu_memory_accesses_in_flight", "executeMaxAccessesInMemory"),
+    ("vpu_store_buffer_stores_per_cycle", "executeLSQMaxStoreBufferStoresPerCycle"),
+    ("vpu_lsq_transfer_entries", "executeLSQTransfersQueueSize"),
+    ("vpu_store_buffer_entries", "executeLSQStoreBufferSize"),
+    ("vpu_lsq_request_entries", "executeLSQRequestsQueueSize"),
+)
+
+def vpu(value, pool):
+    return RiscvMinorCPU(executeFuncUnits=pool(value), **{param: value(key, param) for key, param in CORE})

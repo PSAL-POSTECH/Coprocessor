@@ -31,6 +31,7 @@ __m256 _ZGVdN8v_tanhf(__m256);
 #define SFU_FLOATS(f) on_floats<::f>
 #endif
 
+#include "../required.hpp"
 #include "machine.hpp"
 
 #include "values.hpp"
@@ -38,14 +39,14 @@ __m256 _ZGVdN8v_tanhf(__m256);
 namespace tpu {
 
 class Sfu : public cp::Unit {
-  using Cycle    = cp::Cycle;
-  using Insn     = cp::Insn;
+  using Cycle = cp::Cycle;
+  using Insn = cp::Insn;
 
   // One register's results: `count` floats a lane, lane by lane at element [lane * stride + k],
   // in one allocation.
   struct Register {
-    uint32_t           count  = 0;
-    uint32_t           stride = 0;
+    uint32_t count = 0;
+    uint32_t stride = 0;
     std::vector<float> values;
   };
 
@@ -63,11 +64,12 @@ class Sfu : public cp::Unit {
   }
 
   void configure(const cp::Params &config) override {
-    const uint64_t latency = config.uint(LATENCY_KEY, 10);
+    const uint64_t latency = examples::required(config, LATENCY_KEY, "the EUP's pipeline depth");
     if (latency == 0) {
       throw cp::ParamError(LATENCY_KEY, "0", "is not a pipeline depth: at least 1");
     }
-    const uint64_t entries = config.uint(QUEUE_KEY, DEFAULT_ENTRIES);
+    const uint64_t entries =
+        examples::required(config, QUEUE_KEY, "the registers the input and the output queue hold");
     if (entries < 1 || entries > UINT32_MAX) {
       throw cp::ParamError(QUEUE_KEY, config.get(QUEUE_KEY), "is not a queue size");
     }
@@ -108,7 +110,7 @@ class Sfu : public cp::Unit {
   // nothing left to take, is a fault. True: the head leaves insns().
   bool issue_head(const Insn &in) {
     const uint32_t registers = cp::group_size(in);
-    const bool     push      = form(in) == SFU_PUSH.match;
+    const bool push = form(in) == SFU_PUSH.match;
     if (!supported(in)) {
       fail(in, message("%s: an element of %u bits is not supported",
                        push ? SFU_PUSH.name : SFU_POP.name, in.sew_bits));
@@ -125,7 +127,7 @@ class Sfu : public cp::Unit {
         Register row;
         if (functional()) {
           const cp::ExecContext &ctx = this->ctx();
-          row                        = compute(ctx, in, moved_);
+          row = compute(ctx, in, moved_);
         }
         if (!input_.push(std::move(row))) {
           break;
@@ -156,12 +158,12 @@ class Sfu : public cp::Unit {
   // Register j of vs2's group through f = PUSHED[the field at 11:7], up to vl (0 is 2^x, the v6e's
   // vpow2, so a push of x * log2(e) is exp).
   static Register compute(const cp::ExecContext &ctx, const Insn &in, uint32_t j) {
-    const uint32_t per  = ctx.vlen_bits() / 32;
+    const uint32_t per = ctx.vlen_bits() / 32;
     const uint32_t from = j * per;
-    const uint32_t to   = std::min(in.vl, from + per);
-    const uint32_t vs   = cp::rs2(in);
-    Register       out;
-    out.count  = to > from ? to - from : 0;
+    const uint32_t to = std::min(in.vl, from + per);
+    const uint32_t vs = cp::rs2(in);
+    Register out;
+    out.count = to > from ? to - from : 0;
     out.stride = per;
     out.values.resize(size_t{ctx.num_lanes()} * per);
     for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
@@ -219,17 +221,16 @@ class Sfu : public cp::Unit {
 
   static inline const cp::Encoding *const ALL[] = {&SFU_PUSH, &SFU_POP};
   static inline void (*const PUSHED[])(const float *, float *, uint32_t) = {
-      SFU_FLOATS(exp2f), SFU_FLOATS(erff),  SFU_FLOATS(tanhf), SFU_FLOATS(sinf), SFU_FLOATS(cosf),
-      SFU_FLOATS(logf),  SFU_FLOATS(atanf), SFU_FLOATS(log2f), reciprocal};
-  static constexpr const char *LATENCY_KEY     = "tpu_sfu_latency_cycles";
-  static constexpr uint64_t    DEFAULT_ENTRIES = 16;
-  static constexpr const char *QUEUE_KEY       = "tpu_sfu_queue_registers";
+      SFU_FLOATS(exp2f), SFU_FLOATS(erff), SFU_FLOATS(tanhf), SFU_FLOATS(sinf), SFU_FLOATS(cosf),
+      SFU_FLOATS(logf), SFU_FLOATS(atanf), SFU_FLOATS(log2f), reciprocal};
+  static constexpr const char *LATENCY_KEY = "tpu_sfu_latency_cycles";
+  static constexpr const char *QUEUE_KEY = "tpu_sfu_queue_registers";
 
-  cp::Counter            instructions_{*this, "instructions", 1};
-  cp::Queue<Register>    input_{*this, "eup_input"};
+  cp::Counter instructions_{*this, "instructions", 1};
+  cp::Queue<Register> input_{*this, "eup_input"};
   cp::Pipeline<Register> pipeline_{*this, "eup"};
-  cp::Queue<Register>    output_{*this, "eup_output"};
-  uint32_t               moved_ = 0;
+  cp::Queue<Register> output_{*this, "eup_output"};
+  uint32_t moved_ = 0;
 };
 
 }  // namespace tpu

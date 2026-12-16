@@ -80,7 +80,7 @@ refused singles-push "tpu: vmatpush: format 0 (singles) is not an operand format
 refused singles-matmul "tpu: vmatmul: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
 
 echo "-- the matrix unit with tpu_mxu_units: 2"
-{ cat "$MACHINE/machine.yml"; echo "tpu_mxu_units: 2"; } > "$OUT/machine-mxu2.yml"
+machine_with "$MACHINE/machine.yml" 'tpu_mxu_units: 2' > "$OUT/machine-mxu2.yml"
 MACHINE_YML="$OUT/machine-mxu2.yml" on_model mxu-arrays -- mxu arrays; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  two arrays, each its own tile and its own held halves, named in sf.vc.iv's rd and sf.vc.v.i's rs2, popped the other way round: $(tail -n1 "$OUT/mxu-arrays.out") (exit $rc)"

@@ -1,6 +1,6 @@
 # The tpu machine in syscall emulation: PyTorchSim's gem5_script/script_systolic.py on the gem5 of branch vcix.
-# Usage: gem5.opt script_systolic.py -c BINARY --model libtpu.so [--machine-config machine.yml] [--vlane N] [--vlen N]
-# examples/<model>/gem5/script_systolic.py builds a model's machine with this file's functions, its own CPU and scratchpad.
+# Usage: gem5.opt machine.py -c BINARY --model libtpu.so --machine-config machine.yml
+# examples/<model>/gem5/machine.py builds a model's machine with this file's functions, its own pool and scratchpad.
 import os
 import time
 import argparse
@@ -9,8 +9,11 @@ import math
 import m5
 from m5.objects import *
 
-sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
-from machine_description import agreed, machine_description, vlen_bits
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, HERE)
+from machine_description import agreed, machine_description, refuse
+from vpu_config import split_pool, vliw_pool, vpu
 
 def arguments():
     parser = argparse.ArgumentParser()
@@ -19,28 +22,15 @@ def arguments():
     parser.add_argument("--cpu", choices=["RiscvAtomicSimpleCPU", "RiscvTimingSimpleCPU", "RiscvMinorCPU", "RiscvDerivO3CPU",
                                           "RiscvMinorCPU", "RiscvCustomCPU", "RiscvMinorV2CPU", "RiscvMinorV4CPU", "RiscvVPU",
                                           "RiscvSparseVPU"], default="RiscvVPU")
-    parser.add_argument("--mem", choices=["SimpleMemory", "ScratchpadMemory", "DDR3_1600_8x8"], default="ScratchpadMemory")
-    parser.add_argument("--sparse", type=bool, default=False)
     parser.add_argument("--model", required=True, help="The accelerator model (.so) of the tpu unit.")
-    parser.add_argument("--machine-config", help="The machine description (YAML) the model is configured from.")
-    parser.add_argument("--vlane", type=int, help="The machine description's vpu_num_lanes: refused when it differs.")
-    parser.add_argument("--vlen", type=int, help="The machine description's vpu_vector_length_bits: refused when it differs.")
+    parser.add_argument("--machine-config", required=True,
+                        help="The machine description (YAML): the model's keys and every value of the machine.")
     return parser.parse_args()
 
-class InstMemory(SimpleMemory):
-    latency = "1ns"
-    bandwidth = "64GB/s"
-
-class SpadMemory(SimpleMemory):
-    latency = "1ns"
-
-    def __init__(self, bandwidth="4GB/s"):
-        super().__init__()
-        self.bandwidth = bandwidth
-
 class MultiBankMemorySystem():
-    def __init__(self, bus_port, mem_range, num_banks=8, granule_size=4, total_bandwidth="32GB/s"):
+    def __init__(self, bus_port, mem_range, num_banks, granule_size, total_bandwidth, latency):
         self.num_banks = num_banks
+        self.latency = latency
         self.granule_size = granule_size
 
         self.intlvBits = int(math.log2(self.num_banks))
@@ -54,7 +44,7 @@ class MultiBankMemorySystem():
     # One memory per bank, interleaved over the range.
     def create_memory_banks(self, bus_port, mem_range):
         for i in range(self.num_banks):
-            mem = SpadMemory(self.bandwidth_per_bank)
+            mem = SimpleMemory(latency=self.latency, bandwidth=self.bandwidth_per_bank)
             if self.num_banks!=1:
                 print("intlvBits:",self.intlvBits, " intlvHighBits: ", self.intlvHighBit)
                 mem.range = AddrRange(
@@ -98,40 +88,26 @@ class MultiBankMemorySystem():
     def get_ctrls(self):
         return self.mem_ctrls
 
-class L1Cache(NoncoherentCache):
-    assoc = 8
-    tag_latency = 1
-    data_latency = 1
-    response_latency = 1
-    mshrs = 16
-    tgts_per_mshr = 20
-    def connectBus(self, bus):
-        self.mem_side = bus.cpu_side_ports
+def values(settings, path):
+    def value(key, what):
+        if key not in settings:
+            refuse(path, f"{key} is required: {what}")
+        return agreed(settings, path, key, None, None)
+    return value
 
-    def connectCPU(self, cpu):
-        raise NotImplementedError
-
-class L1ICache(L1Cache):
-    size = "8192kB"
-    tag_latency = 0
-    data_latency = 0
-    response_latency = 0
-
-    def connectCPU(self, cpu):
-        self.cpu_side = cpu.icache_port
-
-# machine <args> <vpu> <scratchpad> [clock]: the system, its CPU the --cpu named, vpu the machine's RiscvVPU, its clock
-# domain at clock (the original's 1GHz); scratchpad(system) connects the CPU's data port and the bus's memory side
-def machine(args, vpu, scratchpad, clock="1GHz"):
+# machine <args> <pool> <scratchpad>: the system, its CPU the --cpu named; scratchpad(system, value) connects the CPU's
+# data port and the bus's memory side.
+def machine(args, pool, scratchpad):
+    settings = machine_description(args.machine_config)
+    value = values(settings, args.machine_config)
     valid_cpu = {
         "RiscvMinorCPU": RiscvMinorCPU,
         "RiscvDerivO3CPU": RiscvO3CPU,
-        "RiscvVPU": vpu,
+        "RiscvVPU": lambda: vpu(value, pool),
     }
 
-    settings = machine_description(args.machine_config) if args.machine_config else {}
-    agreed(settings, args.machine_config, "vpu_num_lanes", args.vlane, None)
-    vlen = vlen_bits(settings, args.machine_config, args.vlen)
+    value("vpu_num_lanes", "the lanes of the vector unit")
+    vlen = value("vpu_vector_length_bits", "the CPU's VLEN")
     binary = args.cmd
 
     # Main System Setup
@@ -140,44 +116,45 @@ def machine(args, vpu, scratchpad, clock="1GHz"):
 
     # Clock setting
     system.clk_domain = SrcClockDomain()
-    system.clk_domain.clock = clock
+    system.clk_domain.clock = f"{value('core_freq_mhz', 'the clock of the system and the CPU')}MHz"
     system.clk_domain.voltage_domain = VoltageDomain()
 
     fast_clk = SrcClockDomain()
-    fast_clk.clock = '8GHz'
+    fast_clk.clock = f"{value('vpu_bus_clock_mhz', 'the clock of the memory bus')}MHz"
     fast_clk.voltage_domain = VoltageDomain()
 
     system.mem_mode = "timing"
-    system.cache_line_size = 64
+    system.cache_line_size = value("vpu_cache_line_bytes", "cache_line_size of the system")
     system.cpu = valid_cpu[args.cpu]()
     system.cpu.ArchISA.vlen = vlen
-    # The core's issue from the description when it states it (the only source, as the lanes and VLEN): instructions
-    # issued a cycle, and load/store requests the LSQ takes a cycle; without the key the CPU class's own value.
-    for key, param in (("vpu_issue_width", "executeIssueLimit"),
-                       ("vpu_memory_requests_per_cycle", "executeLSQRequestsQueueSize")):
-        if key in settings:
-            setattr(system.cpu, param, agreed(settings, args.machine_config, key, None, None))
     for unit in system.cpu.executeFuncUnits.funcUnits:
         if isinstance(unit, MinorCoprocessorFU):
             unit.coprocessorModel = args.model
             unit.coprocessorConfigKeys = list(settings.keys())
             unit.coprocessorConfigValues = list(settings.values())
 
-    system.mem_ranges = [AddrRange(start=0, size="16GB")]
+    system.mem_ranges = [AddrRange(start=0, size=f"{value('vpu_memory_size_gb', 'size of the physical memory')}GiB")]
 
     system.membus = SpmXBar(
-            width = 64,
-            header_latency = 0,
-            frontend_latency = 0,
-            forward_latency = 0,
-            response_latency = 0)
+        width=value("vpu_bus_width_bytes", "width of the memory bus"),
+        header_latency=value("vpu_bus_header_latency_cycles", "header_latency of the memory bus"),
+        frontend_latency=value("vpu_bus_frontend_latency_cycles", "frontend_latency of the memory bus"),
+        forward_latency=value("vpu_bus_forward_latency_cycles", "forward_latency of the memory bus"),
+        response_latency=value("vpu_bus_response_latency_cycles", "response_latency of the memory bus"))
     system.membus.clk_domain = fast_clk
 
     # Instruction cache connection
-    system.cpu.icache= L1ICache()
-    system.cpu.icache.connectCPU(system.cpu)
-    system.cpu.icache.connectBus(system.membus)
-    scratchpad(system)
+    system.cpu.icache = NoncoherentCache(
+        size=f"{value('vpu_icache_size_kb', 'size of the instruction cache')}KiB",
+        assoc=value("vpu_icache_ways", "assoc of the instruction cache"),
+        tag_latency=value("vpu_icache_tag_latency_cycles", "tag_latency of the instruction cache"),
+        data_latency=value("vpu_icache_data_latency_cycles", "data_latency of the instruction cache"),
+        response_latency=value("vpu_icache_response_latency_cycles", "response_latency of the instruction cache"),
+        mshrs=value("vpu_icache_mshr_entries", "mshrs of the instruction cache"),
+        tgts_per_mshr=value("vpu_icache_targets_per_mshr", "tgts_per_mshr of the instruction cache"))
+    system.cpu.icache.cpu_side = system.cpu.icache_port
+    system.cpu.icache.mem_side = system.membus.cpu_side_ports
+    scratchpad(system, value)
     system.cpu.createInterruptController()
 
     system.system_port = system.membus.cpu_side_ports
@@ -188,28 +165,29 @@ def machine(args, vpu, scratchpad, clock="1GHz"):
     system.cpu.createThreads()
     return system
 
-# banked_scratchpad <system>: this machine's scratchpad. The scratchpad is two banks, interleaved by the 64-byte line,
-# 64 GB/s in all (32 GB/s each); the original's is one bank of 32 GB/s. The interleave is no finer than
-# cache_line_size: an access of a whole line in two banks has no destination on the bus (gem5's fatal "Unable to find
-# destination for [0:0x40]" at 32 bytes).
-def banked_scratchpad(system):
-    granule_sz = 64
-    spad_num_bank = 2
-    spad_bandwidth = "64GB/s"
+# banked_scratchpad <system> <value>: the generic machine's scratchpad, banks interleaved over the range. The
+# interleave is no finer than cache_line_size: an access of a whole line in two banks has no destination on the bus
+# (gem5's fatal "Unable to find destination for [0:0x40]" at 32 bytes).
+def banked_scratchpad(system, value):
     system.cpu.dcache_port = system.membus.cpu_side_ports
-    multi_banked_spm = MultiBankMemorySystem(system.membus.mem_side_ports, system.mem_ranges[0], num_banks=spad_num_bank, granule_size=granule_sz, total_bandwidth=spad_bandwidth)
+    multi_banked_spm = MultiBankMemorySystem(
+        system.membus.mem_side_ports, system.mem_ranges[0],
+        num_banks=value("vpu_spad_banks", "banks of the scratchpad"),
+        granule_size=value("vpu_spad_bank_interleave_bytes", "bytes of a bank before the next"),
+        total_bandwidth=f"{value('vpu_spad_bandwidth_gb_per_s', 'bandwidth of all banks')}GB/s",
+        latency=f"{value('vpu_spad_bank_latency_ns', 'latency of a bank')}ns")
     system.mem_ctrls = multi_banked_spm.get_ctrls()
 
-# multiport_scratchpad <load> <store> <access> <latency>: a scratchpad of one MultiPortScratchpad taking, each cycle and at
-# any address, up to load loads, store stores and access of both, each answered latency cycles later. The CPU's data port
-# goes to it directly (behind the bus one layer refuses a second packet a bus cycle, noncoherent_xbar.cc:115, xbar.cc:197).
-def multiport_scratchpad(load, store, access, latency):
-    def scratchpad(system):
-        system.spad = MultiPortScratchpad(range=system.mem_ranges[0], load_ports=load, store_ports=store,
-                                          access_ports=access, latency=latency)
-        system.cpu.dcache_port = system.spad.port
-        system.membus.mem_side_ports = system.spad.port
-    return scratchpad
+# multiport_scratchpad <system> <value>: a scratchpad of one MultiPortScratchpad. The CPU's data port goes to it directly (behind the bus one layer refuses a second
+# packet a bus cycle, noncoherent_xbar.cc:115, xbar.cc:197).
+def multiport_scratchpad(system, value):
+    system.spad = MultiPortScratchpad(range=system.mem_ranges[0],
+                                      load_ports=value("vpu_spad_load_ports", "load_ports"),
+                                      store_ports=value("vpu_spad_store_ports", "store_ports"),
+                                      access_ports=value("vpu_spad_access_ports", "access_ports"),
+                                      latency=value("vpu_spad_latency_cycles", "latency"))
+    system.cpu.dcache_port = system.spad.port
+    system.membus.mem_side_ports = system.spad.port
 
 def simulate(system):
     root = Root(full_system=False, system=system)
@@ -228,5 +206,4 @@ def simulate(system):
 if __name__ == "__m5_main__":
     print("warning: examples/tpu/gem5 is the generic machine; time a model with its own machine, "
           "examples/<model>/gem5 (e.g. examples/tpuv6e/gem5)", file=sys.stderr)
-    from vpu_config import RiscvVPU
-    simulate(machine(arguments(), RiscvVPU, banked_scratchpad))
+    simulate(machine(arguments(), split_pool, banked_scratchpad))

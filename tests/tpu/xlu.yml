@@ -1,4 +1,7 @@
 # The tpu model reports each issue and commit; a cross-lane unit of 3 cycles with an input queue of 8.
 cp_trace: 1
-tpu_xlu_latency_cycles: 3
-tpu_xlu_queue_entries: 8
+tpu_xlu_fold_latency_cycles: 3
+tpu_xlu_exchange_32bit_latency_cycles: 3
+tpu_xlu_exchange_16bit_latency_cycles: 3
+tpu_xlu_input_entries: 8
+tpu_xlu_move_latency_cycles: 3

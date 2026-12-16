@@ -29,9 +29,9 @@ Every rule below cites the code that implements it (`path:line`) and, where a te
   functional host's `execute` returns (`src/cp.cc:331`). A squashed instruction never commits, so it never exits.
 - **Counters.** A `cp::Counter` is a statistic `<unit>.<name>`; capacity > 0 marks a unit that does at most that many
   a cycle, 0 a plain count (`include/cp/counter.hpp:10-11`). gem5 prints it as `cp.<unit>.<name>`
-  (`coprocessor_model.cc:44-109`). The tpu example names its units `SFU` and `MISC` (`examples/tpu/tpu.cc:19-20`);
+  (`coprocessor_model.cc:44-109`). The tpu example names its units `SFU` and `MISC` (`examples/tpu/tpu.cc:17-18`);
   tpuv3 and tpuv6e name them `TPUV3_SFU`, `TPUV3_MISC` and `TPUV6E_SFU`, `TPUV6E_MISC`
-  (`examples/tpuv3/tpuv3.cc:31-32`, `examples/tpuv6e/tpuv6e.cc:30-31`).
+  (`examples/tpuv3/tpuv3.cc:30-31`, `examples/tpuv6e/tpuv6e.cc:29-30`).
 - **Stall check.** On the functional host a tick that moves nothing in the instruction's unit ends the run
   (`src/cp.cc:233-248`). Queue pushes and pops, pipeline aging and `Port` use count as motion
   (`queue.hpp:107-111`, `pipeline.hpp:141-153`, `src/cp.cc:195-209`), so a unit that waits only on its blocks is
@@ -119,9 +119,12 @@ Because the EUP pops before it pushes, a full pipeline still takes one row in an
 
 ### Keys (`sfu.hpp:65-77`, `224-226`)
 
-- `tpu_sfu_latency_cycles` (default 10): the EUP depth, at least 1. `0` stops with
-  `tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1` (`tests/tpu/run.sh:176-179`).
-- `tpu_sfu_queue_registers` (default 16): the capacity of both queues, 1 to `UINT32_MAX`.
+Both are required: a machine description that leaves one out is refused at `configure` ("is required",
+`examples/required.hpp`).
+
+- `tpu_sfu_latency_cycles`: the EUP depth, at least 1. `0` stops with
+  `tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1` (`tests/tpu/run.sh:132-135`).
+- `tpu_sfu_queue_registers`: the capacity of both queues, 1 to `UINT32_MAX`.
 
 ## 2. Misc
 
@@ -133,7 +136,7 @@ Instructions with no timing of their own: `vlane_idx`, `compute`, `pack`, `unpac
 
 | block | kind | sized by |
 |---|---|---|
-| `insns()` | `Queue<Insn>` | capacity 2W, W pushes a cycle, W = `tpu_misc_issue_width` (default 2) (`misc.hpp:65`) |
+| `insns()` | `Queue<Insn>` | capacity 2W, W pushes a cycle, W = `tpu_misc_issue_width`, required (`misc.hpp:65`) |
 | `issue` | `Port` | W instructions a cycle (`misc.hpp:63`) |
 | `instructions` | `Counter`, capacity W | `MISC.instructions`, counted where `issue` is taken (`misc.hpp:78`) |
 | `dma_` | plain `tpu::Dma` | built afresh and configured on each `configure` (`misc.hpp:66-67`); `reset()` clears its descriptor (`misc.hpp:70`) |
@@ -142,7 +145,7 @@ Instructions with no timing of their own: `vlane_idx`, `compute`, `pack`, `unpac
 
 While `insns()` has a visible row and `issue` has room, the head is popped, counted, and either faulted or given its
 values and completed. Issued at t, it completes at t + 1: all W accepted in a cycle complete together. Eight Misc
-instructions commit 1 cycle after their issue (`tests/tpu/run.sh:168-173`).
+instructions commit 1 cycle after their issue (`tests/tpu/run.sh:125-129`).
 
 - **Values** (`apply`, `misc.hpp:109-130`; only on the functional host): `vlane_idx` writes each element's lane number as
   64 bits; `pack` rounds f32 to bf16 and packs two to a word; `unpack_lo` / `unpack_hi` widen them back; `minimum` /
@@ -157,11 +160,11 @@ instructions commit 1 cycle after their issue (`tests/tpu/run.sh:168-173`).
   `dma.hpp:46`). The text is `MVIN ERROR: Scratchpad address overflow: 0x<address>` (or `MVOUT ERROR`; `dma.hpp:50-58`),
   pinned at `tests/tpu/functional/run.sh:168`. Values never run on gem5, so neither does this check there.
 - **Width.** `tpu_misc_issue_width` must be at least 1: `tpu_misc_issue_width: '0' is not an issue width: at least 1`
-  (`misc.hpp:59-62`, `tests/tpu/run.sh:225`). On the generic gem5 machine, whose CPU issues up to 12 instructions a
-  cycle, at most W Misc instructions issue a cycle: 2 by default, 3 with `tpu_misc_issue_width: 3`
-  (`tests/tpu/run.sh:205-224`).
+  (`misc.hpp:59-62`, `tests/tpu/run.sh:184`). On the generic gem5 machine, whose CPU issues up to 12 instructions a
+  cycle, at most W Misc instructions issue a cycle: 2 with `tpu_misc_issue_width: 2`, 3 with `tpu_misc_issue_width: 3`
+  (`tests/tpu/run.sh:164-183`).
 - **Counter.** `MISC.instructions` has capacity W. Ten independent instructions are accepted two a cycle for five
-  cycles; the counter reads 10 and all 10 commit (`tests/tpu/ports.cc:227-250`).
+  cycles; the counter reads 10 and all 10 commit (`tests/tpu/ports.cc:153-174`).
 - **Trace.** Misc adds nothing to the issue line (the default `trace_queues`, `include/cp/unit.hpp:45-46`).
 
 ## 3. Dma (values only, no timing)
@@ -219,7 +222,7 @@ is free only from the next cycle, so a queue of depth d sustains d / 2 a cycle, 
 - Sfu keeps the default, capacity 2 and one a cycle. Five `sfu_push` issue on five consecutive cycles
   (`tests/tpu/run.sh`, `sfu.S`).
 - Misc configures `insns().configure(2 * width, width)` (`misc.hpp:65`). With W = 2 it accepts exactly 2 a cycle, with
-  W = 3 exactly 3 (`tests/tpu/run.sh:205-224`, `tests/tpu/ports.cc:227-250`).
+  W = 3 exactly 3 (`tests/tpu/run.sh:164-183`, `tests/tpu/ports.cc:153-174`).
 
 Neither unit overrides `valid()`.
 
@@ -245,8 +248,8 @@ pipelines are behaviour and no statistic.
 | a chain of push and pop, each reading the last pop | pop commits 12 after its issue, the next push issued then (6 with L = 4) | `tests/tpu/run.sh:47-64` |
 | `sfu_push` of 8 registers | commits 1 after its issue | `tests/tpuv6e/run.sh:149-156` |
 | its `sfu_pop`, issued the next cycle | commits 19 after its issue (13 with L = 4) | `tests/tpuv6e/run.sh:149-156` |
-| 8 Misc instructions | each commits 1 after its issue | `tests/tpu/run.sh:168-173` |
-| Misc per cycle | at most 2 (default), 3 with width 3 | `tests/tpu/run.sh:205-224` |
-| 16 `sfu_push`, one a cycle | `SFU.instructions` 15, then 16 | `tests/tpu/ports.cc:192-205` |
-| 10 Misc instructions | 2 a cycle for 5 cycles, `MISC.instructions` 10 | `tests/tpu/ports.cc:227-250` |
+| 8 Misc instructions | each commits 1 after its issue | `tests/tpu/run.sh:125-129` |
+| Misc per cycle | at most 2 with width 2, 3 with width 3 | `tests/tpu/run.sh:164-183` |
+| 16 `sfu_push`, one a cycle | `SFU.instructions` 15, then 16 | `tests/tpu/ports.cc:127-140` |
+| 10 Misc instructions | 2 a cycle for 5 cycles, `MISC.instructions` 10 | `tests/tpu/ports.cc:153-174` |
 | refusals and the overflow exit | texts and exit codes above | `tests/tpu/functional/run.sh:156-168` |

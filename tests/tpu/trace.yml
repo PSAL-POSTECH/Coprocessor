@@ -1,3 +1,2 @@
-# The tpu model reports each issue and commit, and has a scratchpad for its DMA.
+# The tpu model reports each issue and commit.
 cp_trace: 1
-vpu_spad_size_kb_per_lane: 512

@@ -4,9 +4,7 @@
 
 #include "machine.hpp"
 #include "misc.hpp"
-#include "msa.hpp"
 #include "sfu.hpp"
-#include "systolic.hpp"
 #include "xlu.hpp"
 
 namespace {
@@ -16,11 +14,9 @@ class Tpu final : public cp::Model {
   Tpu() : cp::Model("tpu") {}
 
  private:
-  tpu::Sfu      sfu_{*this, "SFU"};
-  tpu::Misc     misc_{*this, "MISC"};
-  tpu::Systolic systolic_{*this, "SYSTOLIC"};
-  tpu::Xlu      xlu_{*this, "XLU"};
-  tpu::Msa      msa_{*this, "MSA"};
+  tpu::Sfu  sfu_{*this, "SFU"};
+  tpu::Misc misc_{*this, "MISC"};
+  tpu::Xlu  xlu_{*this, "XLU"};
 };
 
 }

@@ -7,7 +7,7 @@ The code is not in this repository. It is on branch `vcix` of
 File paths below under `riscv/` and `spike_main/` are in that Spike tree.
 
 The branch carries no accelerator. The fork's built-in units (the DMA, the
-systolic array, the special functions, `vlane_idx`, the cross-lane unit) are
+special functions, `vlane_idx`, the cross-lane unit) are
 not in it; what they did is a model's business. Its ISA string takes three
 vector float extensions: `zvfp8` (the fork's 8-bit floats; it turns on
 `zvfofp8min` too), `zvfofp8min` and `zvfbfmin` (`riscv/processor.cc:266-279`).

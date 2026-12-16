@@ -22,13 +22,13 @@ Read first:
   │ Tpuv3 (cp::Model)                                          │
   │  ┌───────────┐ ┌────────────┐ ┌───────────┐ ┌────────────┐ │
   │  │ tpu::Sfu  │ │ tpu::Misc  │ │ tpu::Xlu  │ │ tpu::Mxu   │ │
-  │  │ TPUV3_SFU │ │ TPUV3_MISC │ │ TPUV3_XLU │ │ <Shape>    │ │
-  │  │           │ │            │ │           │ │ TPUV3_MXU  │ │
+  │  │ TPUV3_SFU │ │ TPUV3_MISC │ │ TPUV3_XLU │ │ TPUV3_MXU  │ │
   │  └───────────┘ └────────────┘ └───────────┘ └────────────┘ │
-  │   the same three units as tpuv6e      the v3's Shape:      │
-  │   (examples/tpu/*.hpp)                REGISTERS    1       │
-  │                                       SLOTS        1       │
-  │                                       WORD_A_CYCLE false   │
+  │   the same units as tpuv6e      the v3's shape, from the   │
+  │   (examples/tpu/*.hpp)          machine description:       │
+  │                                 tpu_mxu_registers     1    │
+  │                                 tpu_mxu_issue_slots   1    │
+  │                                 tpu_mxu_word_a_cycle  0    │
   └────────────────────────────────────────────────────────────┘
 ```
 
@@ -54,44 +54,41 @@ other Reproduce blocks use.
 
 ## The model's source
 
-`tpuv3.cc:16-32`:
+`tpuv3.cc`:
 
 ```cpp
-struct Shape {
-  static constexpr uint32_t REGISTERS = 1;
-  static constexpr uint64_t SLOTS = 1;
-  static constexpr bool WORD_A_CYCLE = false;
-};
-
 class Tpuv3 final : public cp::Model {
  public:
   Tpuv3() : cp::Model("tpuv3") {}
 
  private:
-  tpu::Sfu sfu_{*this, "TPUV3_SFU"};
-  tpu::Misc misc_{*this, "TPUV3_MISC"};
-  tpu::Xlu xlu_{*this, "TPUV3_XLU"};
-  tpu::Mxu<Shape> mxu_{*this, "TPUV3_MXU"};
+  tpu::Sfu        sfu_{*this, "TPUV3_SFU"};
+  tpu::Misc       misc_{*this, "TPUV3_MISC"};
+  tpu::Xlu        xlu_{*this, "TPUV3_XLU"};
+  tpu::Mxu        mxu_{*this, "TPUV3_MXU"};
 };
 ```
 
-`tpuv6e.cc` has the same lines with `2`, `2`, `true`, the unit names
-`TPUV6E_*` and the name `tpuv6e`. What each constant does:
+`tpuv6e.cc` holds the same units, with four numbered XLUs, the unit names
+`TPUV6E_*` and the name `tpuv6e`. The array's shape is not in the source: the
+machine description states it, and a key it leaves out is refused at
+`configure`. The keys that tell the v3 from the v6e (the v3's, then the v6e's):
 
-- `REGISTERS`: how many vector registers one operand spans. The array is
-  `REGISTERS x vpu_num_lanes` wide and deep. The v3 has 1: at 128 lanes the
-  array is 128 x 128. The v6e has 2: 256 x 256.
-- `SLOTS`: how many of `vmatprep`, `vmatpush` and `vmatmul` the unit carries
-  out in one cycle, over all arrays; the unit accepts `SLOTS + tpu_mxu_units`
-  a cycle into its `insns()`. The v3 has 1, the v6e 2.
-- `WORD_A_CYCLE`: whether a 32-bit word that holds two 16-bit rows enters the
-  array in one cycle (v6e), or one row enters a cycle (v3).
+- `tpu_mxu_registers` (1, 2): how many vector registers one operand spans. The
+  array is `tpu_mxu_registers x vpu_num_lanes` wide and deep: at 128 lanes the
+  v3's is 128 x 128, the v6e's 256 x 256.
+- `tpu_mxu_issue_slots` (1, 2): how many of `vmatprep`, `vmatpush` and
+  `vmatmul` the unit carries out in one cycle, over all arrays; the unit accepts
+  `tpu_mxu_issue_slots + tpu_mxu_units` a cycle into its `insns()`.
+- `tpu_mxu_word_a_cycle` (0, 1): whether a 32-bit word that holds two 16-bit
+  rows enters the array in one cycle (v6e), or one row enters a cycle (v3).
+- `tpu_mxu_int8_macs_per_pe` (1, 2): an int8 row a cycle is the work of one or
+  two 16-bit rows.
 
-Each is a default: a machine description that states `tpu_mxu_registers`,
-`tpu_mxu_issue_slots` or `tpu_mxu_word_a_cycle` sets it instead, so one machine
-file holds the shape the compiler and the model both read. `libtpuv6e.so` with
-`1`, `1` and `0` runs `mxu.S` and `mxu_rate.S` as `libtpuv3.so` does
-(`tests/tpuv3/run.sh`, asserted, with the values each key refuses).
+So one machine file holds the shape the compiler and the model both read.
+`libtpuv6e.so` with `1`, `1` and `0` runs `mxu.S` and `mxu_rate.S` as
+`libtpuv3.so` does (`tests/tpuv3/run.sh`, asserted, with the values each key
+refuses).
 
 gem5 reports each unit's counters ([tpu: statistics](../tpu/README.md#statistics-each-units-counters));
 a unit's bandwidths, `insns()`, queues and pipelines are no statistic. The
@@ -105,8 +102,7 @@ TPUV3_MISC TPUV3_MXU TPUV3_SFU TPUV3_XLU
 
 The unit classes and their instructions are described once, in
 [examples/tpu/README.md](../tpu/README.md). The DMA's instructions are
-`Misc`'s, as in the tpu model. This model has no systolic or multi-precision
-array.
+`Misc`'s, as in the tpu model.
 
 Its `tpu::Sfu` is the EUP alone: `sfu_push` and `sfu_pop`, with the nine
 functions of the tpu example. It has no special-function instruction that
@@ -120,7 +116,7 @@ The tests run the matrix unit on 4 lanes, so the arrays stay small enough to
 draw.
 
 ```
-  tpuv3, 4 lanes: REGISTERS 1                 tpuv6e, 4 lanes: REGISTERS 2
+  tpuv3, 4 lanes: tpu_mxu_registers 1         tpuv6e, 4 lanes: tpu_mxu_registers 2
 
   one register = 4 lanes                      two registers = 8 lanes' worth
          columns 0..3                                columns 0..3   4..7
@@ -138,8 +134,8 @@ draw.
   no vmatprep                                 vmatprep holds an upper half
 ```
 
-The delay line's default length is `2 x REGISTERS x lanes - 1`
-(`examples/tpu/mxu.hpp:71`). A trace line shows the array's queues: one
+The delay line is `tpu_mxu_delay_cycles` long; the tests' machines state a
+systolic array's, `2 x tpu_mxu_registers x lanes - 1`. A trace line shows the array's queues: one
 output queue on the v3, two on the v6e (`mxu.hpp:99-109`):
 
 ```
@@ -207,12 +203,12 @@ line, exit 1, when it commits. Here is one `vmatprep` on both:
 
 ```
 $ spike --extlib=build/libtpuv3.so --isa=rv64gcv_zfh_xcoprocessor \
-    --machine-config=tests/tpu/functional/machine.yml pk prep
+    --machine-config=v3.yml pk prep
 tpu: vmatprep: an operand of an array of lanes x lanes is one register, with no upper half
 $ echo $?
 1
 
-$ gem5.opt -d m5out examples/gem5_se.py --model build/libtpuv3.so --config lanes4.yml \
+$ gem5.opt -d m5out examples/gem5_se.py --model build/libtpuv3.so --config tests/tpuv3/mxu.yml \
     --max-ticks 100000000 prep
 ...
 [cp] issue vmatprep: the first, input queue 0, output queue 0
@@ -243,9 +239,11 @@ main:
 ```
 source scripts/sim.sh build
 rv_program prep.S prep
-printf 'cp_trace: 1\nvpu_num_lanes: 4\n' > lanes4.yml
-spike_run build/libtpuv3.so tests/tpu/functional/machine.yml prep
-gem5_run m5out build/libtpuv3.so lanes4.yml prep --max-ticks 100000000
+# tests/tpu/functional/machine.yml states the v6e's matrix unit; v3.yml is it with the v3's, as tests/tpuv3/functional/run.sh makes it
+machine_with tests/tpu/functional/machine.yml 'tpu_mxu_registers: 1' 'tpu_mxu_issue_slots: 1' 'tpu_mxu_word_a_cycle: 0' \
+  'tpu_mxu_int8_macs_per_pe: 1' 'tpu_mxu_delay_cycles: 7' > v3.yml
+spike_run build/libtpuv3.so v3.yml prep
+gem5_run m5out build/libtpuv3.so tests/tpuv3/mxu.yml prep --max-ticks 100000000
 ```
 </details>
 
@@ -258,7 +256,7 @@ asserted on the v6e's own program, `tests/tpuv6e/functional/run.sh:52`):
 tpu: vmatpush: no vmatprep of its upper half came before it
 ```
 
-`tpu_mxu_bound_to_lanes: 1` makes the v6e's array one register wide, as the
+`tpu_mxu_registers: 1` makes the v6e's array one register wide, as the
 v3's is. Then `libtpuv6e.so` runs `mxu.c` as the formula says, as
 `libtpuv3.so` does, at 4 and at 8 lanes (asserted, same file). Its timing
 stays the v6e's: two slots, a word a cycle (below).
@@ -286,8 +284,8 @@ has room for its rows (`Array::flow`, `mxu.hpp:175-180`). So for `vl` = 4
 words of bfloat16 (8 rows):
 
 ```
-  v3  (WORD_A_CYCLE false):  8 words of 1 row       input port: 1 row a cycle
-  v6e (WORD_A_CYCLE true):   4 words of 2 rows      input port: 2 rows a cycle
+  v3  (tpu_mxu_word_a_cycle 0):  8 words of 1 row       input port: 1 row a cycle
+  v6e (tpu_mxu_word_a_cycle 1):  4 words of 2 rows      input port: 2 rows a cycle
 ```
 
 An entry is a word under `tpu_mxu_word_a_cycle`, else one row; an int8 entry is
@@ -312,12 +310,19 @@ src/cpu/minor/coprocessor_model.cc:174: fatal: <build>/libtpuv3.so: tpuv3: machi
 
 The program pushes weights, runs one `vmatmul` of 8 bfloat16 rows that
 latches them, and pops the result in two halves of 4 rows. The machine
-description is `tests/tpuv3/mxu.yml`, 4 lanes and queues of 8:
+description is `tests/tpuv3/mxu.yml`, 4 lanes and queues of 8; its matrix
+unit's keys (the file states the other units' too):
 
 ```yaml
 cp_trace: 1
 vpu_num_lanes: 4
 tpu_mxu_queue_entries: 8
+tpu_mxu_units: 1
+tpu_mxu_registers: 1
+tpu_mxu_issue_slots: 1
+tpu_mxu_word_a_cycle: 0
+tpu_mxu_int8_macs_per_pe: 1
+tpu_mxu_delay_cycles: 7
 ```
 
 The array is 4 x 4 and the line has 2 x 4 - 1 = 7 stages. The trace:
@@ -336,9 +341,9 @@ The array is 4 x 4 and the line has 2 x 4 - 1 = 7 stages. The trace:
 Cycle by cycle, counting from the `vmatpush`:
 
 ```
-  cycle 0    vmatpush and vmatmul are accepted: the unit takes SLOTS + 1 = 2 a cycle.
+  cycle 0    vmatpush and vmatmul are accepted: the unit takes 1 slot + 1 array = 2 a cycle.
   cycle 1    vmatpush is carried out at the head: it stages the weights; nothing enters
-             the array. vmatmul waits: SLOTS is 1, and the vmatpush took the MXU slot.
+             the array. vmatmul waits: one slot, and the vmatpush took the MXU slot.
              Both vpops are accepted and wait behind it.
   cycle 2    vmatmul is carried out: its 8 rows go into the input queue.
   cycle 3-10 the rows enter the 7-stage line one a cycle; the fourth at 6, out at 13,
@@ -355,14 +360,14 @@ rows_in_flight   56    = 8 rows x 7 cycles each in the line
 active_cycles    14    cycles the line holds a row: 8 + 7 - 1
 ```
 
-### The same program with the v6e's SLOTS and WORD_A_CYCLE
+### The same program with the v6e's issue slots and word a cycle
 
-`libtpuv6e.so` with `tpu_mxu_bound_to_lanes: 1` on 4 lanes has the same 4 x 4
-array and 7 stages, so `mxu.S` runs on it unchanged. Only `SLOTS` and
-`WORD_A_CYCLE` differ:
+`libtpuv6e.so` with `tpu_mxu_registers: 1` on 4 lanes has the same 4 x 4
+array and 7 stages, so `mxu.S` runs on it unchanged. Only
+`tpu_mxu_issue_slots` and `tpu_mxu_word_a_cycle` differ:
 
 ```
-  tpuv3                                        tpuv6e, bound to the lanes
+  tpuv3                                        tpuv6e, one register an operand
   commit vmatpush: 1 cycles after its issue    commit vmatpush: 1 cycles after its issue
   commit vmatmul: 2 cycles after its issue     commit vmatmul: 1 cycles after its issue
   commit vpop: 13 cycles after its issue       commit vpop: 10 cycles after its issue
@@ -379,9 +384,10 @@ array and 7 stages, so `mxu.S` runs on it unchanged. Only `SLOTS` and
 
 <details><summary>Reproduce</summary>
 
-`mxu.S` on `tests/tpuv3/mxu.yml` with `libtpuv3.so`, and on that file plus
-`tpu_mxu_bound_to_lanes: 1` with `libtpuv6e.so` (`tests/tpuv3/run.sh`, its
-runs `mxu` and `tpuv6e-bound-4`).
+`mxu.S` on `tests/tpuv3/mxu.yml` with `libtpuv3.so`, and on
+`tests/tpuv6e/mxu.yml` with `tpu_mxu_registers: 1` and
+`tpu_mxu_delay_cycles: 7` with `libtpuv6e.so` (`tests/tpuv3/run.sh`, its
+runs `mxu` and `tpuv6e-registers-1-4`).
 </details>
 
 ### Room in the input queue: `tests/tpuv3/mxu_rate.S`
@@ -449,7 +455,8 @@ first's, so the second and third `vpop` commit 16 and 19.
 
 ### Lanes set the delay
 
-The first pop of 4 rows commits `6 + (2 x lanes - 1)` cycles after its issue:
+The tests' machines state a systolic array's delay, `tpu_mxu_delay_cycles: 2 x
+lanes - 1`. The first pop of 4 rows commits `6 + (2 x lanes - 1)` cycles after its issue:
 1 for the `vmatmul` to be carried out behind the `vmatpush`, 1 for its rows
 to reach the queue, 3 for the fourth row to enter behind the first, the
 stages, and 1 to be visible to the pop. `mxu.S` at three lane counts, each
@@ -459,24 +466,24 @@ asserted by `run.sh`:
   vpu_num_lanes   array      delay line   first vpop, cycles after its issue
   4               4 x 4      7            13
   8               8 x 8      15           21
-  128 (default)   128 x 128  255          261
+  128             128 x 128  255          261
 ```
 
 At 128 lanes rows_in_flight is 2040 = 8 x 255.
 
-`tpu_mxu_delay_cycles` sets the line's length directly. The walk's run, with
-one key more:
+`tpu_mxu_delay_cycles` sets the line's length directly. The walk's run, and
+with that key changed:
 
 ```
-  tpu_mxu_delay_cycles absent (7):  commit vpop: 13 cycles after its issue   rows_in_flight 56
-  tpu_mxu_delay_cycles: 3        :  commit vpop:  9 cycles after its issue   rows_in_flight 24
+  tpu_mxu_delay_cycles: 7 :  commit vpop: 13 cycles after its issue   rows_in_flight 56
+  tpu_mxu_delay_cycles: 3 :  commit vpop:  9 cycles after its issue   rows_in_flight 24
 ```
 
 <details><summary>Reproduce: the delay of 3</summary>
 
 ```
 source scripts/sim.sh build
-printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 8\ntpu_mxu_delay_cycles: 3\n' > delay-3.yml
+machine_with tests/tpuv3/mxu.yml 'tpu_mxu_delay_cycles: 3' > delay-3.yml
 gem5_run m5out-delay-3 build/libtpuv3.so delay-3.yml build/tpuv3-mxu --max-ticks 100000000 | grep '^\[cp\]'
 grep -E 'TPUV3_MXU\.(rows|rows_in_flight)' m5out-delay-3/stats.txt
 ```
@@ -484,7 +491,7 @@ grep -E 'TPUV3_MXU\.(rows|rows_in_flight)' m5out-delay-3/stats.txt
 
 ### Not modelled
 
-- An array larger than the lanes: `REGISTERS` is 1 or 2 (`mxu.hpp:23`), and
+- An array larger than the lanes: `tpu_mxu_registers` is 1 or 2, and
   the field at 19:15 cannot name more of an operand's registers.
 - The v3 TensorCore's second MXU. The model has one array (`tpu_mxu_units`
   1); TOGSim's array split models the second (`tpuv3.cc:1-2`). Whether the
@@ -497,15 +504,15 @@ grep -E 'TPUV3_MXU\.(rows|rows_in_flight)' m5out-delay-3/stats.txt
 The keys are the v6e's matrix-unit keys
 ([tpuv6e: keys](../tpuv6e/README.md#keys-read-from-the-machine-description)),
 and the other units' keys are the tpu example's
-([tpu: keys](../tpu/README.md#keys-read-from-the-machine-description)). On this
-model two of them read differently:
+([tpu: keys](../tpu/README.md#keys-read-from-the-machine-description)). Each is
+required but `cp_trace` and the DMA's. The v3's
+values differ from the v6e's:
 
-- `tpu_mxu_delay_cycles` defaults to `2 x vpu_num_lanes - 1`: 255 at 128
-  lanes, 7 at 4 ([Lanes set the delay](#lanes-set-the-delay)).
-- `tpu_mxu_bound_to_lanes: 1` changes nothing: the v3's array is lanes x lanes
-  already. At 8 lanes the trace with and without it is the same (`run.sh`,
-  asserted). On `libtpuv6e.so` the key makes a v3-shaped array
-  ([One register an operand](#one-register-an-operand)).
+- the shape ([The model's source](#the-models-source)): `tpu_mxu_registers: 1`,
+  `tpu_mxu_issue_slots: 1`, `tpu_mxu_word_a_cycle: 0`, `tpu_mxu_int8_macs_per_pe: 1`;
+- `tpu_mxu_delay_cycles`, a systolic array's `2 x vpu_num_lanes - 1`: 255 at
+  128 lanes, 7 at 4 ([Lanes set the delay](#lanes-set-the-delay)).
+- `tpu_xlu_units` is not read: the model has one XLU.
 
 A simulator loads the model by its library: Spike's `--extlib=libtpuv3.so`,
 gem5's `--model libtpuv3.so`.
@@ -514,29 +521,29 @@ gem5's `--model libtpuv3.so`.
 
 `gem5/` is the machine PyTorchSim times `libtpuv3.so` on. It is the tpu
 example's machine ([examples/tpu/README.md](../tpu/README.md), "The gem5
-machine") with three changes:
+machine") with a VLIW pool and a `MultiPortScratchpad`:
 
 ```python
-# examples/tpuv3/gem5/script_systolic.py:15-16
-tpu.simulate(tpu.machine(tpu.arguments(), TPUv3VPU, tpu.multiport_scratchpad(load=1, store=1, access=2, latency=1),
-                         clock="940MHz"))
-
-# examples/tpuv3/gem5/vpu_config.py:14-16
-class TPUv3VPU(tpu.RiscvVPU):
-    executeLSQRequestsQueueSize = 2
-    executeFuncUnits = tpu.vliw_pool(2)
+# examples/tpuv3/gem5/machine.py:14, a link to examples/tpuv6e/gem5/machine.py: one VLIW machine
+tpu.simulate(tpu.machine(tpu.arguments(), tpu.vliw_pool, tpu.multiport_scratchpad))
 ```
 
-1. A scratchpad with 1 load, 1 store and 2 access ports a cycle, latency 1.
-2. Two vector ALUs (`vliw_pool(2)`).
-3. A 940 MHz system clock.
+Every value is the machine description's ([examples/tpu/README.md](../tpu/README.md),
+"The machine's keys"). [`machine.yml`](machine.yml) is the v3 machine of 128
+lanes; three of its values differ from the tpu machine's:
+
+1. A scratchpad with 1 load, 1 store and 2 access ports a cycle, latency 1
+   (`vpu_spad_load_ports: 1`, `vpu_spad_store_ports: 1`,
+   `vpu_spad_access_ports: 2`, `vpu_spad_latency_cycles: 1`).
+2. Two vector ALUs (`vpu_valu_slots: 2`).
+3. A 940 MHz system clock (`core_freq_mhz: 940`).
 
 The rest is the tpu machine's: two LSQ requests, six integer units, issue of
 up to 12 a cycle, VLEN 256, the bus and the instruction cache.
 
 ```
-gem5.opt -d m5out examples/tpuv3/gem5/script_systolic.py -c <binary> --model libtpuv3.so \
-    [--machine-config machine.yml] [--vlane N] [--vlen N]
+gem5.opt -d m5out examples/tpuv3/gem5/machine.py -c <binary> --model libtpuv3.so \
+    --machine-config examples/tpuv3/machine.yml
 ```
 
 `run.sh` reads the machine back from `config.ini` (asserted):
@@ -574,9 +581,9 @@ flowchart LR
     MX["matrix push slot, matrix pop slot"]
     REST["2 scalar slots, misc slot, 6 immediates"]
   end
-  VALU --> V2["2 MinorVALUs: vliw_pool(2)"]
+  VALU --> V2["2 MinorVALUs: vpu_valu_slots 2"]
   LS --> SP["MultiPortScratchpad: 1 load, 1 store, 2 access ports"]
-  MX --> M1["the model: SLOTS 1 (tpuv3.cc), a pop slot per array (mxu.hpp)"]
+  MX --> M1["the model: tpu_mxu_issue_slots 1, a pop slot per array (mxu.hpp)"]
   REST --> NO["no limit of their own: Minor issues up to 12 a cycle"]
 ```
 
@@ -594,10 +601,10 @@ Why each value:
   of [CACM 2020][cacm], Table 3. The v6e machine has 4.
 - **940 MHz.** "Increasing clock frequency from 700 to 940 MHz"
   ([Norrie][norrie], p.7; [CACM 2020][cacm], Table 3). The v6e machine runs
-  at the tpu machine's 1GHz.
+  at 1751 MHz, TOGSim's v6e clock.
 - **A row a cycle in the MXU.** 128 x 128 MACs x 2 flops x 2 MXUs x 2 cores x
   0.94 GHz = 123.20768 T a second, the v3's 123 TFLOPS a chip.
-- **SLOTS 1.** A placeholder. The TPUv2 bundle has one push slot, for its one
+- **`tpu_mxu_issue_slots: 1`.** A placeholder. The TPUv2 bundle has one push slot, for its one
   MXU and the transpose unit ([Norrie][norrie], p.4; [CACM 2020][cacm], p.70).
   No source states the v3's, for two MXUs.
 
@@ -607,7 +614,7 @@ v3.
 
 ### The functional unit pool
 
-`vliw_pool(2)` (`examples/tpu/gem5/vpu_config.py:279-283`), as the run's
+`vliw_pool` with `vpu_valu_slots: 2` (`examples/tpu/gem5/vpu_config.py:226-232`), as the run's
 `config.ini` lists it:
 
 ```
@@ -622,7 +629,7 @@ v3.
 
 ### The bundle is not a limit of its own
 
-Minor issues in order, up to 12 a cycle (`examples/tpu/gem5/vpu_config.py:294`).
+Minor issues in order, up to 12 a cycle (`vpu_issue_width: 12`).
 The slots above bound each kind of op, so independent ops in program order
 issue as a bundle would. A cap of 8 ops a cycle would make RVV's extra
 instructions take the v3's slots: an `addi` for each access (an RVV load has
@@ -635,7 +642,7 @@ the same reason.
 gem5 counts time in ticks of a picosecond. 940 MHz is not a whole number of
 picoseconds a cycle, so gem5 makes the cycle 1064 ticks (`config.ini`:
 `clock=1064`, asserted). Cycle counts do not depend on the clock. The same
-four programs on a copy of `script_systolic.py` with `clock="1GHz"`:
+four programs with `core_freq_mhz: 1000`:
 
 ```
                           system.cpu.numCycles, every dump      simTicks, every dump
@@ -655,18 +662,17 @@ Every 940 MHz tick count is the cycle count x 1064. The `[cp]` trace of
 <details><summary>Reproduce: the 1GHz runs</summary>
 
 ```
-sed 's/clock="940MHz"/clock="1GHz"/' examples/tpuv3/gem5/script_systolic.py > examples/tpuv3/gem5/script_1ghz.py
 tests/tpuv3/run.sh build        # the 940MHz runs: build/m5out-tpuv3-machine-<program>
+source scripts/sim.sh build
+machine_with build/tpuv3-128.yml 'core_freq_mhz: 1000' > 1g-128.yml
+machine_with tests/tpuv3/mxu.yml 'core_freq_mhz: 1000' > 1g-mxu.yml
 for p in scratchpad valu loads mxu; do
-  yml=(); [ $p = mxu ] && yml=(--machine-config tests/tpuv3/mxu.yml)
-  gem5.opt -d m5out-1g-$p examples/tpuv3/gem5/script_1ghz.py -c build/tpuv3-$p --model build/libtpuv3.so "${yml[@]}" > 1g-$p.log
+  yml=1g-128.yml; [ $p = mxu ] && yml=1g-mxu.yml
+  gem5.opt -d m5out-1g-$p examples/tpuv3/gem5/machine.py -c build/tpuv3-$p --model build/libtpuv3.so --machine-config $yml > 1g-$p.log
 done
 grep -E '^(system.cpu.numCycles|simTicks)' m5out-1g-*/stats.txt build/m5out-tpuv3-machine-*/stats.txt
 diff <(grep '^\[cp\]' build/tpuv3-machine-mxu.gem5.log) <(grep '^\[cp\]' 1g-mxu.log)
 ```
-
-The copy must sit in `examples/tpuv3/gem5/`: it imports `vpu_config` from
-beside itself, and the tpu machine from `../../tpu/gem5`.
 </details>
 
 ### What the machine does to programs
@@ -724,7 +730,7 @@ the window.
 sed -E 's/(vfadd|vfmul)\.vv (v[0-9]+), v16, v17/vfredusum.vs \2, v16, v17/' tests/tpuv6e/valu.S > valu_red.S
 source scripts/sim.sh build
 rv_program valu_red.S valu_red
-gem5.opt -d m5-red examples/tpuv3/gem5/script_systolic.py -c valu_red --model build/libtpuv3.so
+gem5.opt -d m5-red examples/tpuv3/gem5/machine.py -c valu_red --model build/libtpuv3.so --machine-config examples/tpuv3/machine.yml
 gem5_window m5-red 1 system.cpu.units.Vpu.admitted; gem5_window m5-red 1 system.cpu.numCycles
 grep -E 'committedInstType::(SimdMisc|SimdFloatReduceAdd) ' m5-red/stats.txt | head -2
 ```
@@ -749,9 +755,8 @@ check proves what:
 - `mxu_rate.S`, queues of 8 and 16: a `vmatmul` waits for room for all its
   rows.
 - `mxu.S`, 8 and 128 lanes: the delay is `2 x lanes - 1`.
-- `tpu_mxu_bound_to_lanes`: `libtpuv6e.so` bound at 4 and 128 lanes (two
-  slots, a word a cycle); `libtpuv3.so` at 8 lanes with and without the key,
-  the same trace; the key at 2 refused.
+- `tpu_mxu_registers: 1` on `libtpuv6e.so` at 4 and 128 lanes (two slots, a
+  word a cycle); `libtpuv3.so` at 8 lanes.
 - `tpu_mxu_registers`, `tpu_mxu_issue_slots`, `tpu_mxu_word_a_cycle`:
   `libtpuv6e.so` with the v3's values runs `mxu.S` and `mxu_rate.S` as
   `libtpuv3.so`; a value outside each key's range is refused.
@@ -763,5 +768,3 @@ check proves what:
   same formula; the three refusals of one register an operand, and a
   `vmatprep` refused on a bound `libtpuv6e.so`. It uses the machine description of `tests/tpu/functional` and the
   kernels of `tests/tpuv6e/functional`.
-
-`tpu_mxu_bound_to_lanes` is tested here for both models.

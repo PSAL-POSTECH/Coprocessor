@@ -1,4 +1,5 @@
-# An sfu_push, its sfu_pop and a weight push that reads the result, so that nothing older is in flight; then the one-cycle instructions.
+# An sfu_push, its sfu_pop and a second sfu_push that reads the result, so that nothing older is in flight; then the
+# one-cycle instructions.
     .option norvc
     .text
     .globl main
@@ -13,7 +14,7 @@ main:
     .balign 64
     sf.vc.vv    0x3, 0x0, v3, v3
     sf.vc.v.x   0x3, 0x0, v4, zero
-    sf.vc.iv    0x1, 0, v4, 0
+    sf.vc.vv    0x3, 0x0, v4, v4
     sf.vc.v.i   0x0, 0, v1, 0
     sf.vc.i     0x1, 0, 0, 4
     .insn r 0x2b, 3, 7, x0, a0, a1

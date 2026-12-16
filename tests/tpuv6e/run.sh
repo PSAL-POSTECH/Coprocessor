@@ -6,7 +6,7 @@ source "$HERE/../../scripts/sim.sh"
 failed=0
 declare -A rc
 MODEL="$BUILD/libtpuv6e.so"
-MACHINE="$REPO/examples/tpuv6e/gem5/script_systolic.py"
+MACHINE="$REPO/examples/tpuv6e/gem5/machine.py"
 
 report() {
   if [ "$1" = "$2" ]; then echo "PASS  $3 ($1)"; else echo "FAIL  $3 ($1, expected $2)"; failed=1; fi
@@ -67,18 +67,20 @@ report "TPUV6E_MXU rows $(unit_stat mxu TPUV6E_MXU rows), rows_in_flight $(unit_
   "TPUV6E_MXU rows 8, rows_in_flight 120, active_cycles 18" \
   "gem5 reports the matrix unit's counters: the eight rows in at the matrix unit two a cycle, a word of two 15 cycles in the line, the line busy 4 + 15 - 1 cycles"
 
-printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 16\n' > "$BUILD/tpuv6e-mxu-16.yml"
+machine_with "$HERE/mxu.yml" 'tpu_mxu_queue_entries: 16' > "$BUILD/tpuv6e-mxu-16.yml"
+# 128 lanes: the v6e machine, examples/tpuv6e/machine.yml.
+machine_with "$REPO/examples/tpuv6e/machine.yml" > "$BUILD/tpuv6e-128.yml"
 echo "-- matrix unit, 4 lanes, queues of 16: words of four int8 rows, tpu_mxu_int8_macs_per_pe 2 (the v6e's) and 1"
 on_gem5 mxu_int8 mxu_int8 "$BUILD/tpuv6e-mxu-16.yml"
 report "exit ${rc[mxu_int8]}, TPUV6E_MXU rows $(unit_stat mxu_int8 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_int8 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8 TPUV6E_MXU active_cycles)" \
   "exit 0, TPUV6E_MXU rows 8, rows_in_flight 240, active_cycles 18" \
   "mxu.S's four words as int8: sixteen rows enter four a cycle, so the line is busy 4 + 15 - 1 cycles as for mxu.S's eight bfloat16 rows; rows counts a word's entry as two, the 16-bit rate the counter's capacity is, so rows over capacity is the same 4 cycles"
-{ cat "$BUILD/tpuv6e-mxu-16.yml"; echo "tpu_mxu_int8_macs_per_pe: 1"; } > "$BUILD/tpuv6e-int8-1.yml"
+machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_int8_macs_per_pe: 1' > "$BUILD/tpuv6e-int8-1.yml"
 on_gem5 mxu_int8-1 mxu_int8 "$BUILD/tpuv6e-int8-1.yml"
 report "exit ${rc[mxu_int8-1]}, TPUV6E_MXU rows $(unit_stat mxu_int8-1 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_int8-1 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8-1 TPUV6E_MXU active_cycles)" \
   "exit 0, TPUV6E_MXU rows 16, rows_in_flight 240, active_cycles 22" \
   "tpu_mxu_int8_macs_per_pe: 1: the sixteen int8 rows enter two a cycle, a 16-bit word's rate, so the line is busy 8 + 15 - 1 cycles"
-printf 'tpu_mxu_int8_macs_per_pe: 3\n' > "$BUILD/tpuv6e-int8-3.yml"
+machine_with "$BUILD/tpuv6e-128.yml" 'tpu_mxu_int8_macs_per_pe: 3' > "$BUILD/tpuv6e-int8-3.yml"
 on_gem5 int8-3 mxu_int8 "$BUILD/tpuv6e-int8-3.yml"
 why=$(grep -Fc "tpuv6e: machine description: tpu_mxu_int8_macs_per_pe: '3' is not 1 or 2: an int8 row a cycle is the work of one or two 16-bit rows" \
   "$BUILD/tpuv6e-int8-3.gem5.log")
@@ -95,7 +97,7 @@ report "cycles after the last issue:output queues ${pops% }, commits $(commits m
   "the six vpops enter insns() before any row is out (output queues 0 and 0) and wait at the head: the first four rows are two words, out 2 + 15 + 1 cycles after the first vmatmul's rows entered the queue, the next four two cycles behind them in the line, so the pops commit 16 to 17 cycles after their issues, each half's a cycle apart"
 
 echo "-- matrix unit, 4 lanes, tpu_mxu_units: 2: two arrays, each its own queues of 8 and line"
-printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_mxu_queue_entries: 8\ntpu_mxu_units: 2\n' > "$BUILD/tpuv6e-mxu-arrays.yml"
+machine_with "$HERE/mxu.yml" 'tpu_mxu_units: 2' > "$BUILD/tpuv6e-mxu-arrays.yml"
 on_gem5 mxu_arrays mxu_arrays "$BUILD/tpuv6e-mxu-arrays.yml"
 arrays=$(said mxu_arrays "issue vmatmul: 1 cycles after the last issue, 1 in flight, array 0, input queue 0, output queues 0 and 0" \
   "issue vmatmul: 0 cycles after the last issue, 2 in flight, array 1, input queue 0, output queues 0 and 0" \
@@ -132,8 +134,8 @@ report "exit ${rc[mxu_slots-script]}, commits $(commits mxu_slots-script)" \
   "mxu_slots-script: on the v6e machine, whose CPU issues 12 a cycle, insns() takes three a cycle, so the inputs' vmatpreps, the first vmatmul and the first pop enter a cycle earlier and wait a cycle longer at the head; every instruction is carried out in the cycle it is on gem5_se.py, the pop and the vmatmul still in one"
 
 echo "-- special-function unit, 4 lanes: an EUP push of eight registers, then their pop"
-printf 'cp_trace: 1\nvpu_num_lanes: 4\n' > "$BUILD/tpuv6e-sfu.yml"
-printf 'cp_trace: 1\nvpu_num_lanes: 4\ntpu_sfu_latency_cycles: 4\n' > "$BUILD/tpuv6e-sfu-4.yml"
+machine_with "$HERE/mxu.yml" 'tpu_mxu_queue_entries: 256' > "$BUILD/tpuv6e-sfu.yml"
+machine_with "$BUILD/tpuv6e-sfu.yml" 'tpu_sfu_latency_cycles: 4' > "$BUILD/tpuv6e-sfu-4.yml"
 on_gem5 sfu sfu "$BUILD/tpuv6e-sfu.yml"
 on_gem5 sfu-4 sfu "$BUILD/tpuv6e-sfu-4.yml"
 eup=$(said sfu "issue sfu_push: the first, input queue 0, output queue 0" \
@@ -147,9 +149,10 @@ report "exit ${rc[sfu]} ${rc[sfu-4]}, lines $eup of 4, $eup4 of 2" "exit 0 0, li
 
 echo "-- the machine PyTorchSim measures on (examples/tpuv6e/gem5)"
 
-# on_machine <program>: runs it on the v6e machine
+# on_machine <program>: runs it on the v6e machine, of 128 lanes
 on_machine() {
   timeout 300 "$GEM5" -d "$BUILD/m5out-tpuv6e-machine-$1" "$MACHINE" -c "$BUILD/tpuv6e-$1" --model "$MODEL" \
+    --machine-config "$BUILD/tpuv6e-128.yml" \
     > "$BUILD/tpuv6e-machine-$1.gem5.log" 2>&1
   rc[machine-$1]=$?
 }

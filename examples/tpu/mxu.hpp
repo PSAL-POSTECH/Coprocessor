@@ -1,8 +1,8 @@
-// A TPU model's matrix unit: `tpu_mxu_units` arrays of tpu_mxu_registers x lanes each way (lanes x
-// lanes under tpu_mxu_bound_to_lanes: 1), an operand that many registers; tpu_mxu_issue_slots,
-// tpu_mxu_word_a_cycle and tpu_mxu_int8_macs_per_pe set its issue slots and its rows a cycle. A key
-// the machine leaves out is the model's Shape. Each array: an input queue -> a line of
-// tpu_mxu_delay_cycles -> one output queue per half of its columns. The field at 19:15: [1:0] what
+// A TPU model's matrix unit: `tpu_mxu_units` arrays of tpu_mxu_registers x lanes each way, an
+// operand that many registers; tpu_mxu_issue_slots, tpu_mxu_word_a_cycle and
+// tpu_mxu_int8_macs_per_pe set its issue slots and its rows a cycle. Every key is required. Each
+// array: an input queue -> a line of tpu_mxu_delay_cycles -> one output queue per half of its
+// columns. The field at 19:15: [1:0] what
 // a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0, a single, is no operand format
 // and faults), and what a vpop writes (0 singles, 1 int32); [2] which operand a vmatprep is for (0
 // weights, 1 inputs), whether a vmatmul latches the staged weights, or which half of the columns a
@@ -40,15 +40,13 @@
 #include <arm_neon.h>
 #endif
 
+#include "../required.hpp"
 #include "machine.hpp"
 #include "values.hpp"
 
 namespace tpu {
 
-template <class Shape>
 class Mxu : public cp::Unit {
-  static_assert(Shape::REGISTERS == 1 || Shape::REGISTERS == 2,
-                "an operand is one register, or an upper and a lower half");
   using Cycle   = cp::Cycle;
   using Insn    = cp::Insn;
   using Counter = cp::Counter;
@@ -83,12 +81,13 @@ class Mxu : public cp::Unit {
   static constexpr uint64_t MAX_ARRAYS = 16;
 
   // The first tpu_mxu_units arrays are made here, their blocks the component's; an array's line
-  // defaults to its width + depth - 1 stages. insns() takes as many a cycle as the slots and pops
-  // can carry out, twice that deep.
+  // is tpu_mxu_delay_cycles stages (a systolic array's width + depth - 1). insns() takes as many a
+  // cycle as the slots and pops can carry out, twice that deep.
   void configure(const cp::Params &config) override {
-    const uint64_t lanes   = config.uint(LANES_KEY, 128);
-    const uint64_t entries = config.uint(QUEUE_KEY, 256);
-    const uint64_t arrays  = config.uint(ARRAYS_KEY, 1);
+    using examples::required;
+    const uint64_t lanes   = required(config, LANES_KEY, "the machine's lanes");
+    const uint64_t entries = required(config, QUEUE_KEY, "the rows each array's queues hold");
+    const uint64_t arrays  = required(config, ARRAYS_KEY, "the machine's arrays");
     if (lanes < 1) {
       throw cp::ParamError(LANES_KEY, config.get(LANES_KEY),
                                  "is not a lane count the array can have");
@@ -103,25 +102,16 @@ class Mxu : public cp::Unit {
           "is not a number of arrays the instruction's rd[3:0] can name: 1 to 16");
     }
 
-    const uint64_t bound = config.uint(BOUND_KEY, 0);
-    if (bound > 1) {
-      throw cp::ParamError(BOUND_KEY, config.get(BOUND_KEY),
-                                 "is not 0 (the model's array) or 1 (an array of lanes x lanes)");
-    }
-    const uint64_t registers = config.uint(REGISTERS_KEY, bound ? 1 : Shape::REGISTERS);
+    const uint64_t registers =
+        required(config, REGISTERS_KEY, "the registers an operand takes, 1 or 2");
     if (registers < 1 || registers > 2) {
       throw cp::ParamError(
           REGISTERS_KEY, config.get(REGISTERS_KEY),
           "is not 1 or 2: an operand is one register, or an upper and a lower half");
     }
-    if (bound && registers != 1) {
-      throw cp::ParamError(
-          REGISTERS_KEY, config.get(REGISTERS_KEY),
-          "is not 1, and tpu_mxu_bound_to_lanes: 1 makes the array lanes x lanes");
-    }
 
-    const uint64_t slots = config.uint(SLOTS_KEY, Shape::SLOTS);
-    const uint64_t word  = config.uint(WORD_KEY, Shape::WORD_A_CYCLE);
+    const uint64_t slots = required(config, SLOTS_KEY, "the MXU instructions issued a cycle");
+    const uint64_t word  = required(config, WORD_KEY, "0 (a row a cycle) or 1 (a word a cycle)");
     if (slots < 1 || slots > UINT32_MAX) {
       throw cp::ParamError(SLOTS_KEY, config.get(SLOTS_KEY),
                                  "is not a number of instructions a cycle");
@@ -130,7 +120,8 @@ class Mxu : public cp::Unit {
       throw cp::ParamError(WORD_KEY, config.get(WORD_KEY),
                                  "is not 0 (a row a cycle) or 1 (a word a cycle)");
     }
-    const uint64_t macs = config.uint(INT8_MACS_KEY, Shape::INT8_MACS);
+    const uint64_t macs =
+        required(config, INT8_MACS_KEY, "the 16-bit rows' work an int8 row a cycle is, 1 or 2");
     if (macs < 1 || macs > 2) {
       throw cp::ParamError(
           INT8_MACS_KEY, config.get(INT8_MACS_KEY),
@@ -139,7 +130,7 @@ class Mxu : public cp::Unit {
     registers_      = static_cast<uint32_t>(registers);
     word_a_cycle_   = word;
     int8_macs_      = static_cast<uint32_t>(macs);
-    const uint64_t stages = config.uint(DELAY_KEY, 2 * registers_ * lanes - 1);
+    const uint64_t stages = required(config, DELAY_KEY, "the cycles of each array's line");
     if (stages < 1 || stages > UINT32_MAX) {
       throw cp::ParamError(DELAY_KEY, config.get(DELAY_KEY), "is not a delay in cycles");
     }
@@ -1097,24 +1088,21 @@ class Mxu : public cp::Unit {
   static constexpr const char *QUEUE_KEY     = "tpu_mxu_queue_entries";
   static constexpr const char *DELAY_KEY     = "tpu_mxu_delay_cycles";
   static constexpr const char *ARRAYS_KEY    = "tpu_mxu_units";
-  static constexpr const char *BOUND_KEY     = "tpu_mxu_bound_to_lanes";
   static constexpr const char *REGISTERS_KEY = "tpu_mxu_registers";
   static constexpr const char *SLOTS_KEY     = "tpu_mxu_issue_slots";
   static constexpr const char *WORD_KEY      = "tpu_mxu_word_a_cycle";
   static constexpr const char *INT8_MACS_KEY = "tpu_mxu_int8_macs_per_pe";
 
-  cp::Port entry_{*this, "input",
-                   std::max<uint32_t>(Shape::WORD_A_CYCLE ? LINE_ROWS : 1,
-                                      counted_rows(Shape::WORD_A_CYCLE) * Shape::INT8_MACS)};
-  Counter                      rows_{*this, "rows", counted_rows(Shape::WORD_A_CYCLE)};
+  cp::Port                    entry_{*this, "input", 1};
+  Counter                      rows_{*this, "rows", 1};
   Counter                      rows_in_flight_{*this, "rows_in_flight"};
   Counter                      active_cycles_{*this, "active_cycles"};
-  cp::Port                    issue_{*this, "issue", Shape::SLOTS};
+  cp::Port                    issue_{*this, "issue", 1};
   std::optional<Array>         arrays_[MAX_ARRAYS];
   cp::Port                    pop_{*this, "pop", 256};
-  uint32_t                     registers_    = Shape::REGISTERS;
-  bool                         word_a_cycle_ = Shape::WORD_A_CYCLE;
-  uint32_t                     int8_macs_    = Shape::INT8_MACS;
+  uint32_t                     registers_    = 1;
+  bool                         word_a_cycle_ = false;
+  uint32_t                     int8_macs_    = 1;
   size_t                       units_        = 1;
 };
 
