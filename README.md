@@ -93,7 +93,7 @@ Spike:  [model] execute 062541db, 0 in flight, 0 commits seen
 gem5:   src/arch/riscv/faults.cc:299: panic: Illegal instruction 0x500010d00a2541db at pc (0x101a6=>0x101aa).(0=>1): no Coprocessor model owns it
 ```
 
-The test is [`tests/contract/run.sh:48-63`](tests/contract/run.sh).
+The test is [`tests/contract/run.sh:58-72`](tests/contract/run.sh).
 
 ## A first run: print_args
 
@@ -183,7 +183,7 @@ vcix_model                                         who calls it
 
 `encodings` may be NULL when `num_encodings` is 0. A table written by hand may
 leave `tick`, `ready` and `reset` NULL. `tests/contract/by_hand.cc` is such a
-table, and both simulators run it ([`tests/contract/run.sh:105-109`](tests/contract/run.sh)).
+table, and both simulators run it ([`tests/contract/run.sh:148-152`](tests/contract/run.sh)).
 
 Most models use the C++ layer, [`include/vcix_cp_base.hpp`](include/vcix_cp_base.hpp)
 (namespace `cp`). You derive from `cp::Model` and add one line:
@@ -238,7 +238,7 @@ Spike one per hart, gem5 one per `MinorCoprocessorFU`. Instances share nothing.
 A model's state belongs in the object's members: a static or a global is
 shared by every instance in the process. `tests/contract` runs gem5 with two
 units naming one library, and each instance sees only its own commit
-([`run.sh:121-126`](tests/contract/run.sh)).
+([`run.sh:169-174`](tests/contract/run.sh)).
 
 **Lifetimes.**
 
@@ -342,7 +342,7 @@ gem5 also bounds the model: a unit that already has `coprocessorMaxInFlight`
 instructions in the processor (8192 unless the CPU config sets it) is issued
 no more, and its model is not asked. With `coprocessorMaxInFlight` 4, gem5 asks the
 model with three in flight and never with four
-([`tests/contract/run.sh:128-134`](tests/contract/run.sh); where gem5 checks it:
+([`tests/contract/run.sh:177-182`](tests/contract/run.sh); where gem5 checks it:
 [gem5 adapter, Issue](adapters/gem5/README.md#3-issue)).
 
 ### Example: a queue of two
@@ -393,7 +393,7 @@ queue  [0 1]  ... [1 2]  ...           [2 3]  ...           []
 - The wait issues in the cycle whose `tick` emptied the queue.
 - "0 ticks missing" on every line: no cycle passed without its `tick`.
 
-[`tests/contract/run.sh:143-155`](tests/contract/run.sh) asserts these lines.
+[`tests/contract/run.sh:191-203`](tests/contract/run.sh) asserts these lines.
 
 ### Squash: a copy, and the cycles since run again
 
@@ -429,7 +429,7 @@ construction; the rules its components keep are in
 
 The second and third lines are the wrong path. After the squash the model is
 back to "1 issued": the two never happened
-([`tests/contract/run.sh:157-165`](tests/contract/run.sh)).
+([`tests/contract/run.sh:205-213`](tests/contract/run.sh)).
 
 ### A result whose time is not known at issue
 
@@ -469,7 +469,7 @@ true stalls the program with no error. gem5 warns once after
 src/cpu/minor/execute.cc:636: warn: 0/26.18/107/661.661 pc: 0x102c4 (vcix): its accelerator model has not said its result is ready 100 cycles after its issue
 ```
 
-All of these are asserted in [`tests/contract/run.sh:167-192`](tests/contract/run.sh).
+All of these are asserted in [`tests/contract/run.sh:215-240`](tests/contract/run.sh).
 
 **Spike calls none of this.** When the program exits, the simulation ends,
 whatever the unit is still doing. `tick` moves the model's own time only; it
@@ -511,7 +511,7 @@ or nothing (`nullptr`) when it is absent. This is what both simulators hand
 the test model for each line of
 [`tests/contract/values.yml`](tests/contract/values.yml)
 ([`values.expected`](tests/contract/values.expected), checked on both at
-[`tests/contract/run.sh:65-70`](tests/contract/run.sh)):
+[`tests/contract/run.sh:75-80`](tests/contract/run.sh)):
 
 ```
 plain: 8              ->  <8>
@@ -555,13 +555,13 @@ Spike:  coprocessor: reports: machine description: latency: '8 cycles' is not an
 gem5:   src/cpu/minor/coprocessor_model.cc:174: fatal: <build>/libreports.so: reports: machine description: latency: '8 cycles' is not an unsigned decimal number
 ```
 
-([`tests/contract/run.sh:72-76`](tests/contract/run.sh).) A model that reads a
+([`tests/contract/run.sh:82-87`](tests/contract/run.sh).) A model that reads a
 value itself reports a bad one the same way: it throws
 `cp::ConfigError(key, value, why)` from `configure`
 ([`vcix_cp_base.hpp:36-40`](include/vcix_cp_base.hpp)).
 
 A description whose top level is not a mapping is refused by both simulators
-([`run.sh:78-83`](tests/contract/run.sh)).
+([`run.sh:89-93`](tests/contract/run.sh)).
 
 ## Build with hidden visibility
 
@@ -939,7 +939,7 @@ vcix_cp: <instruction> waits, and nothing in its unit moves any more: on Spike, 
 ```
 
 (asserted for `vmatprep` in
-[`tests/tpuv6e/functional/run.sh:58-59`](tests/tpuv6e/functional/run.sh)).
+[`tests/tpuv6e/functional/run.sh:55-56`](tests/tpuv6e/functional/run.sh)).
 This is why time spent waiting lives in a block: a countdown on a plain member
 moves nothing the engine can see, and Spike would end the run at its first
 tick. gem5 runs such a program into its limit.
@@ -1097,12 +1097,15 @@ You do not write:
   [`adapters/spike/README.md`](adapters/spike/README.md) and
   [`adapters/gem5/README.md`](adapters/gem5/README.md).
 
-You configure, per run, only where the model is. These are the two command
-lines [`scripts/sim.sh:32-42`](scripts/sim.sh) uses:
+You configure, per run, only where the model and the machine file are. These are
+the three command lines [`scripts/sim.sh:31-84`](scripts/sim.sh) uses:
 
 ```
 spike --extlib=build/libprint_args.so --isa=rv64gcv_zfh_xcoprocessor \
       --machine-config=examples/print_args/machine.yml  <pk> build/vcix
+
+PYTORCHSIM_EXTLIB=build/libprint_args.so \
+PYTORCHSIM_MACHINE_CONFIG=examples/print_args/machine.yml  qemu-riscv64 build/vcix
 
 gem5.opt -d build/m5out examples/gem5_se.py --model build/libprint_args.so \
       --config examples/print_args/machine.yml  build/vcix
@@ -1110,6 +1113,10 @@ gem5.opt -d build/m5out examples/gem5_se.py --model build/libprint_args.so \
 
 - **Spike**: the ISA suffix `_xcoprocessor` turns the adapter on, `--extlib`
   names the model, `--machine-config` gives the description.
+- **QEMU**: `PYTORCHSIM_EXTLIB` names the model, `PYTORCHSIM_MACHINE_CONFIG` gives
+  the description; the vector length and extensions are the file's.
+  A guest that opens files is a Linux program: `setup/setup.sh musl` builds its libc into `$COPROCESSOR_ENV_ROOT/riscv-musl`,
+  and the guest links with `-specs $COPROCESSOR_ENV_ROOT/riscv-musl/lib/elf-gcc.specs -static -no-pie`.
 - **gem5**: the CPU's functional unit pool gets one `MinorCoprocessorFU`. Its
   `coprocessorModel` names the model; `coprocessorConfigKeys` and `coprocessorConfigValues` carry
   the description. From [`examples/gem5_se.py:29-38`](examples/gem5_se.py):
@@ -1199,14 +1206,14 @@ tests/contract/           the rules of the interface: ownership, the machine des
                           the model table, instances, tick, squash, a late result,
                           processor state
 tests/pipeline/           a pipelined model commits each instruction its latency after its issue on gem5
-tests/print_args/         the example runs on both simulators; gem5's latency follows LMUL
+tests/print_args/         the example runs on Spike, QEMU and gem5; gem5's latency follows LMUL
 tests/tpu/                the tpu example's timing on gem5; functional/: its values on
-                          Spike, against the Spike its units came from
+                          Spike and QEMU, against the Spike its units came from
 tests/tpuv6e/             the tpuv6e example's timing on gem5; functional/: its matrix
-                          unit's values on Spike, against a formula
+                          unit's values on Spike and QEMU, against a formula
 tests/tpuv3/              the same, of the tpuv3 example
 tests/stats/              the tpu model's counters in gem5's dumps
-tests/rtl/                the examples/rtl models on both simulators; skipped when not built
+tests/rtl/                the examples/rtl models on Spike and QEMU; skipped when not built
 setup/                    the pinned environment: versions.env, the scripts that build it,
                           and the image
 scripts/                  build this repository (build.sh); how each simulator is started

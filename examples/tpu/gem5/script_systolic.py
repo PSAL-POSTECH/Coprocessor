@@ -10,7 +10,7 @@ import m5
 from m5.objects import *
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
-from machine_description import machine_description
+from machine_description import agreed, machine_description, vlen_bits
 
 def arguments():
     parser = argparse.ArgumentParser()
@@ -23,8 +23,8 @@ def arguments():
     parser.add_argument("--sparse", type=bool, default=False)
     parser.add_argument("--model", required=True, help="The accelerator model (.so) of the tpu unit.")
     parser.add_argument("--machine-config", help="The machine description (YAML) the model is configured from.")
-    parser.add_argument("--vlane", type=int, help="The model's vpu_num_lanes, over the machine description's.")
-    parser.add_argument("--vlen", type=int, default=256)
+    parser.add_argument("--vlane", type=int, help="The machine description's vpu_num_lanes: refused when it differs.")
+    parser.add_argument("--vlen", type=int, help="The machine description's vpu_vector_length_bits: refused when it differs.")
     return parser.parse_args()
 
 class InstMemory(SimpleMemory):
@@ -129,10 +129,9 @@ def machine(args, vpu, scratchpad, clock="1GHz"):
         "RiscvVPU": vpu,
     }
 
-    # The model's configuration: the machine description, with --vlane over its vpu_num_lanes.
     settings = machine_description(args.machine_config) if args.machine_config else {}
-    if args.vlane is not None:
-        settings["vpu_num_lanes"] = str(args.vlane)
+    agreed(settings, args.machine_config, "vpu_num_lanes", args.vlane, None)
+    vlen = vlen_bits(settings, args.machine_config, args.vlen)
     binary = args.cmd
 
     # Main System Setup
@@ -151,7 +150,7 @@ def machine(args, vpu, scratchpad, clock="1GHz"):
     system.mem_mode = "timing"
     system.cache_line_size = 64
     system.cpu = valid_cpu[args.cpu]()
-    system.cpu.ArchISA.vlen = args.vlen
+    system.cpu.ArchISA.vlen = vlen
     for unit in system.cpu.executeFuncUnits.funcUnits:
         if isinstance(unit, MinorCoprocessorFU):
             unit.coprocessorModel = args.model

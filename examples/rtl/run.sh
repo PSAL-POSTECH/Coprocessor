@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the RTL array: its values.c on Spike beside libtpu.so's, then its timing program on gem5.
 # Needs a build that found Verilator; tests/rtl/run.sh checks every schedule.
-# Usage: examples/rtl/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# Usage: examples/rtl/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"
@@ -12,7 +12,7 @@ OUT="$BUILD/rtl-example"
 mkdir -p "$OUT"
 
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$FUNCTIONAL/kernels.S" -o "$OUT/kernels.o"
-riscv64-unknown-elf-gcc -O1 -static -march=rv64gc -mabi=lp64d -I"$FUNCTIONAL" -Wl,--section-start=.kernel=0x2000000 \
+riscv64-unknown-elf-gcc -O1 -static -march=rv64gc -mabi=lp64d -I"$FUNCTIONAL" -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 \
   "$HERE/systolic/values.c" "$OUT/kernels.o" -o "$OUT/values"
 rv_program "$HERE/systolic/timing.S" "$OUT/timing"
 

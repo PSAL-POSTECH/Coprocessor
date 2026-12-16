@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The tpu model's counters in gem5's dumps: m5op windows and their boundaries; the vector unit's busy cycles. gem5 only.
-# Usage: tests/stats/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# Usage: tests/stats/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"

@@ -348,7 +348,7 @@ int main(void) {
 source scripts/sim.sh
 F=tests/tpu/functional
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c $F/kernels.S -o /tmp/kernels.o
-riscv64-unknown-elf-gcc -O1 -static -march=rv64gc -mabi=lp64d -I$F -Wl,--section-start=.kernel=0x2000000 \
+riscv64-unknown-elf-gcc -O1 -static -march=rv64gc -mabi=lp64d -I$F -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 \
   overtake.c /tmp/kernels.o -o /tmp/overtake
 for m in rtl_systolic rtl_systolic_nowait tpu; do
   spike_run build/lib$m.so $F/machine.yml /tmp/overtake --kernel-addr=2000000:2100000

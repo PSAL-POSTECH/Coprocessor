@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The tpuv3 example: its timing on gem5, then what it computes on Spike (functional/run.sh). Usage: tests/tpuv3/run.sh [build-dir [spike [pk [gem5.opt]]]]
+# The tpuv3 example: its timing on gem5, then what it computes on Spike and on QEMU (functional/run.sh). Usage: tests/tpuv3/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/../../scripts/sim.sh"
@@ -152,7 +152,9 @@ why=$(grep -Fc "tpuv3: machine description: tpu_mxu_queue_entries: '1' is not a 
 report "exit ${rc[queue-1]}, reason given $why" "exit 1, reason given 1" \
   "gem5 stops on tpu_mxu_queue_entries: 1, where a vmatmul of a word of two bfloat16 rows would never be accepted"
 
-echo "-- what it computes"
-"$HERE/functional/run.sh" "$BUILD" "$SPIKE" "$PK" || failed=1
+for sim in spike qemu; do
+  echo "-- what it computes, on $sim"
+  SIM=$sim QEMU=$QEMU "$HERE/functional/run.sh" "$BUILD" "$SPIKE" "$PK" || failed=1
+done
 
 exit $failed

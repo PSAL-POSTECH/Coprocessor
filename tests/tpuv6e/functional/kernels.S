@@ -2,7 +2,7 @@
 # refused before it runs, and the first is not an addi. Every function: a0 = source in lane 0's scratchpad, a1 =
 # destination, a2 = elements asked, a3 = the instruction's field; returns those done, one register group at most.
     .option norvc
-    .section .kernel, "ax"
+    .section pytorchsim_compute_kernel, "ax"
 
 # An operand of the matrix unit, a group of two registers of elements of `sew` bits: its vmatprep (sf.vc.iv 2),
 # vmatpush (sf.vc.iv 1) or vmatmul (sf.vc.iv 0). The field, 0 to 31: [1:0] what a word holds, [2] the operand of a
@@ -66,3 +66,8 @@
 .endm
     mxu_pop k_mxu_pop_32
     mxu_pop k_mxu_pop_32_a1, 1
+
+    .section .rodata
+    .p2align 3
+    .quad __start_pytorchsim_compute_kernel
+    .quad __stop_pytorchsim_compute_kernel

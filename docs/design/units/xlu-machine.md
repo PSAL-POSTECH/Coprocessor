@@ -189,7 +189,7 @@ lets them share one. Most deltas come from the rows entering `queue_` in `tick(t
 | `ports.cc:325-336` xlu_shallower, per tile (pop, rest, push) | (1, 11, 1) ×100, first 1 | **(1, 1, 10) ×100, first 1** | both pops queue in `insns()` |
 | `ports.cc:115-139` list(), `tests/tpuv3/ports.cc`, `tests/tpuv6e/ports.cc` | XLU's counters | **`elements`, `elements_in_flight`** | ports, queues and pipelines are no statistics |
 | `tests/stats/run.sh` listed | the counters | **the same** | `vcix.XLU.elements` and `elements_in_flight` |
-| `tests/tpu/functional/run.sh:141-146,162-164` | pass; exit 201 / 1 / 1 | **unchanged** (FACT `verify/xlu`: values of fields 0/4/8/16 and fold sum, exits 201, 1, 1) | same values and messages |
+| `tests/tpu/functional/run.sh:139-144,160-162` | pass; exit 201 / 1 / 1 | **unchanged** (FACT `verify/xlu`: values of fields 0/4/8/16 and fold sum, exits 201, 1, 1) | same values and messages |
 
 The `ports.cc` drivers must poll `ready()` (FACT `tests/tpu/ports.cc:63` commits at `now + latency`). The README's
 xlu timing section (`examples/tpu/README.md:626-696`) must be regenerated.

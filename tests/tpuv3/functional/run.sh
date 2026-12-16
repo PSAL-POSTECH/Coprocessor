@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# The functional face of the tpuv3 example, on Spike: its matrix unit, of one register an operand, against a formula
-# on 4 lanes and on 8, and libtpuv6e.so bound to the lanes on both; what it refuses. tests/tpu/functional's machine
-# and common.h, tests/tpuv6e/functional's kernels. Usage: tests/tpuv3/functional/run.sh <build-dir> <spike> <pk>
+# The functional face of the tpuv3 example, on Spike or QEMU: its matrix unit against a formula on 4 and 8 lanes, libtpuv6e.so
+# bound to the lanes, what it refuses. Uses tests/tpu/functional's machine and common.h, tests/tpuv6e/functional's kernels.
+# Usage: [SIM=spike|qemu] [QEMU=<qemu-riscv64>] tests/tpuv3/functional/run.sh <build-dir> <spike> <pk>
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=../../../setup/versions.env
-source "$HERE/../../../setup/versions.env"
 [ $# -ge 3 ] || { sed -n '2,4p' "${BASH_SOURCE[0]}" >&2; exit 2; }
-BUILD=$(cd "$1" && pwd) || exit 2
-SPIKE=$2 PK=$3
-OUT="$BUILD/tpuv3-functional"
+source "$HERE/../../../scripts/sim.sh" "$1" "$2" "$3"
+SIM=${SIM:-spike}
+OUT="$BUILD/tpuv3-functional-$SIM"
 MACHINE="$HERE/../../tpu/functional"
 KERNELS="$HERE/../../tpuv6e/functional/kernels.S"
-for needed in "$BUILD/libtpuv3.so" "$BUILD/libtpuv6e.so" "$SPIKE" "$PK" "$MACHINE/machine.yml" "$MACHINE/common.h" "$KERNELS"; do
+for needed in "$BUILD/libtpuv3.so" "$BUILD/libtpuv6e.so" "$MACHINE/machine.yml" "$MACHINE/common.h" "$KERNELS"; do
   [ -e "$needed" ] || { echo "$needed: not found" >&2; exit 2; }
 done
-[ -d "$TOOLCHAIN_ROOT/bin" ] && PATH="$TOOLCHAIN_ROOT/bin:$PATH"
 failed=0
 rm -rf "$OUT" && mkdir -p "$OUT" || exit 2
 
@@ -25,17 +22,17 @@ KERNEL_RANGE=2000000:2100000
 
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$KERNELS" -o "$OUT/kernels.o" || { echo "FAIL  kernels.S does not build"; exit 2; }
 for width in 4 8; do
-  riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=.kernel=$KERNEL_BASE \
+  riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
     -I "$MACHINE" -DWIDTH=$width "$HERE/mxu.c" "$OUT/kernels.o" -o "$OUT/mxu-$width" || { echo "FAIL  mxu.c does not build"; exit 2; }
 done
 # The machine of tests/tpu/functional with 8 lanes: mxu-8 is built for it.
-printf 'vpu_num_lanes: 8\nvpu_spad_size_kb_per_lane: 512\nvpu_vector_length_bits: 256\n' > "$OUT/machine-8.yml"
+sed 's/^vpu_num_lanes: 4/vpu_num_lanes: 8/' "$MACHINE/machine.yml" > "$OUT/machine-8.yml"
 
 # on_model <name> <model> <machine.yml> -- <program> [arguments]: standard output to $OUT/<name>.out.
 on_model() {
   local name=$1 model=$2 machine=$3; shift 4
-  timeout 900 "$SPIKE" --extlib="$BUILD/lib$model.so" --isa=rv64gcv_zfh_xcoprocessor --machine-config="$machine" \
-    --kernel-addr=$KERNEL_RANGE "$PK" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
+  sim_command "$SIM" "$BUILD/lib$model.so" "$machine" --kernel-addr=$KERNEL_RANGE || return
+  timeout 900 "${SIM_COMMAND[@]}" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
 }
 # formula <name> <model> <machine.yml> <program> <what>: the run as the formula says, exit 0.
 formula() {

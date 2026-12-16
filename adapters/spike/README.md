@@ -183,7 +183,7 @@ lane 3   [32 bytes][32 bytes][32 bytes]  ... [32 bytes]   <- host.vreg(3, 2) = v
 host.lanes() = 4, host.vlen_bits() = 256
 ```
 
-Outside a kernel range (see [the scratchpad](#6-the-scratchpad-and---kernel-addr))
+Outside a compute-kernel range (see [the scratchpad](#6-the-scratchpad-and---kernel-addr))
 a vector instruction of the program works on lane 0 only.
 
 Rules the adapter keeps:
@@ -324,7 +324,7 @@ int main(void) {
 `kernel.S`:
 
 ```
-    .section .kernel, "ax"
+    .section pytorchsim_compute_kernel, "ax"
     .globl kernel
 kernel:
     li      t0, 8
@@ -340,7 +340,7 @@ kernel:
 ```
 source scripts/sim.sh
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c kernel.S -o build/kernel.o
-riscv64-unknown-elf-gcc -O1 -static -march=rv64gc -mabi=lp64d -Wl,--section-start=.kernel=0x2000000 \
+riscv64-unknown-elf-gcc -O1 -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 \
   lanes.c build/kernel.o -o build/lanes
 spike_run build/libprint_args.so examples/print_args/machine.yml build/lanes
 spike_run build/libprint_args.so examples/print_args/machine.yml build/lanes --kernel-addr=2000000:2100000

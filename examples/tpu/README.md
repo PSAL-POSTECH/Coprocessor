@@ -1201,11 +1201,13 @@ gem5.opt -d m5out examples/tpu/gem5/script_systolic.py -c <binary> --model libtp
 
 - `-c`, `--cmd`: the program; `-o`, `--options`: its arguments.
 - `--model`: the model library; required.
-- `--machine-config`: the machine description. Every key goes to the model,
-  read as `examples/gem5_se.py` reads it.
-- `--vlane`: `vpu_num_lanes`, over the description's value.
-- `--vlen`: the CPU's VLEN, 256 by default. The description's
-  `vpu_vector_length_bits` is not read.
+- `--machine-config`: the machine description, the only source of the machine's
+  values. Every key goes to the model, read as `examples/gem5_se.py` reads it,
+  and the CPU's VLEN is its `vpu_vector_length_bits` (256 without the key).
+- `--vlane`, `--vlen`: accepted for a caller that still passes them, and
+  checked: one that differs from the description's `vpu_num_lanes` or
+  `vpu_vector_length_bits` is refused (exit 1). Without the key in the
+  description they set it. They are to go once no caller passes them.
 - `--cpu`: `RiscvVPU` by default. The parser accepts nine names (ten entries, `RiscvMinorCPU`
   twice), but `machine()`
   builds only `RiscvVPU`, `RiscvMinorCPU` and `RiscvDerivO3CPU`
@@ -1249,7 +1251,7 @@ Where it differs from PyTorchSim's pool ([vpu_config.py:148-218](gem5/vpu_config
   and of the cross-lane units of the fork `student-Jungmin/PyTorchSim`
   (`develop-npu`, 84fec6e). This gem5 has none of those op classes.
 - The model is configured from the machine description (`--model`,
-  `--machine-config`, `--vlane`), not by a unit's `systolicArrayWidth` and
+  `--machine-config`), not by a unit's `systolicArrayWidth` and
   `systolicArrayHeight`.
 - The op classes of gem5 25.1 have a unit of their kind: `Bf16Cvt` in
   `MinorFPUnit`; `SimdBf16Add` and `SimdBf16Cmp` in `MinorVecAdder`;
@@ -1355,7 +1357,7 @@ function's result issues 11 cycles after it, as on `examples/gem5_se.py`.
 
 ## Running the examples on this page
 
-All of `tests/tpu` runs with `tests/tpu/run.sh [build-dir [spike [pk [gem5.opt]]]]`.
+All of `tests/tpu` runs with `tests/tpu/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]`.
 It leaves each gem5 log as `<build>/tpu-<name>.gem5.log` and the Spike outputs
 under `<build>/tpu-functional/`.
 
@@ -1377,7 +1379,7 @@ before `pk`, so a program with arguments is run with `spike` written out:
 ```
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c tests/tpu/functional/kernels.S -o kernels.o
 riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d \
-    -Wl,--section-start=.kernel=0x2000000 -Itests/tpu/functional show.c kernels.o -o show
+    -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 -Itests/tpu/functional show.c kernels.o -o show
 spike --extlib=build/libtpu.so --isa=rv64gcv_zfh_xcoprocessor \
     --machine-config=tests/tpu/functional/machine.yml --kernel-addr=2000000:2100000 pk show matmul
 

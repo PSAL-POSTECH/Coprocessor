@@ -388,7 +388,7 @@ Built and run as `tests/tpuv6e/functional/run.sh` builds and runs `mxu.c`:
 
 ```
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c tests/tpuv6e/functional/kernels.S -o kernels.o
-riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=.kernel=0x2000000 \
+riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=0x2000000 \
     -I tests/tpu/functional mxu_walk.c kernels.o -o mxu_walk
 spike --extlib=build/libtpuv6e.so --isa=rv64gcv_zfh_xcoprocessor --machine-config=tests/tpu/functional/machine.yml \
     --kernel-addr=2000000:2100000 pk mxu_walk
