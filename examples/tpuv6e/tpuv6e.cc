@@ -29,7 +29,9 @@ class Tpuv6e final : public cp::Model {
  private:
   tpu::Sfu        sfu_{*this, "TPUV6E_SFU"};
   tpu::Misc       misc_{*this, "TPUV6E_MISC"};
-  tpu::Xlu        xlu_{*this, "TPUV6E_XLU"};
+  // The v6e's two XLUs: a push names its unit in rd[3:0], a pop in rs2 (tpu/xlu.hpp).
+  tpu::Xlu        xlu_{*this, "TPUV6E_XLU", 0};
+  tpu::Xlu        xlu1_{*this, "TPUV6E_XLU1", 1};
   tpu::Mxu<Shape> mxu_{*this, "TPUV6E_MXU"};
 };
 
