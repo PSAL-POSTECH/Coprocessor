@@ -13,15 +13,15 @@ report() {
 
 # on_gem5 <program>: runs it on the tpu model with four lanes
 on_gem5() {
-  gem5_run "$BUILD/m5out-stats-$1" "$BUILD/libtpu.so" "$HERE/machine.yml" "$BUILD/stats-$1" \
+  gem5_run "$BUILD/m5out-stats-$1" "$BUILD/libtpu.so" "$BUILD/stats-machine.yml" "$BUILD/stats-$1" \
     --max-ticks 100000000 > "$BUILD/stats-$1.gem5.log" 2>&1
   rc[$1]=$?
 }
 
-# on_vpu <program>: runs it on examples/tpu/gem5/script_systolic.py, the tpu machine whose vector FUs are the unit vpu
+# on_vpu <program>: runs it on examples/tpu/gem5/machine.py, the tpu machine whose vector FUs are the unit vpu
 on_vpu() {
-  timeout 300 "$GEM5" -d "$BUILD/m5out-stats-$1" "$REPO/examples/tpu/gem5/script_systolic.py" -c "$BUILD/stats-$1" \
-    --model "$BUILD/libtpu.so" --machine-config "$HERE/machine.yml" > "$BUILD/stats-$1.gem5.log" 2>&1
+  timeout 300 "$GEM5" -d "$BUILD/m5out-stats-$1" "$REPO/examples/tpu/gem5/machine.py" -c "$BUILD/stats-$1" \
+    --model "$BUILD/libtpu.so" --machine-config "$BUILD/stats-machine.yml" > "$BUILD/stats-$1.gem5.log" 2>&1
   rc[$1]=$?
 }
 
@@ -45,7 +45,7 @@ listed() {
   awk -v n="$2" '/Begin Simulation Statistics/ { s++ } s == n && $1 ~ /\.cp\./ { sub(/.*\.cp\./, "", $1); print $1 }' \
     "$BUILD/m5out-stats-$1/stats.txt" | grep -v '^committed\.' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'
 }
-COUNTERS="MISC.instructions SFU.instructions XLU.elements XLU.elements_in_flight"
+COUNTERS="MISC.instructions SFU.instructions XLU.bytes_in XLU.elements_in_flight"
 
 # vpu <program> <dump>: the vector unit's busy cycles, its capacity, and whether its cycles is numCycles and its
 # utilized_cycles admitted / capacity
@@ -57,6 +57,8 @@ vpu() {
   echo "$admitted $capacity $agree"
 }
 
+# The test machine: examples/tpu/machine.yml with the overlay's keys.
+machine_over "$REPO/examples/tpu/machine.yml" "$HERE/machine.yml" > "$BUILD/stats-machine.yml"
 for program in markers vpu; do
   rv_program "$HERE/$program.S" "$BUILD/stats-$program" || { echo "FAIL  $program.S does not build"; exit 2; }
 done

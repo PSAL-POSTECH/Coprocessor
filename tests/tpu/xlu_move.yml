@@ -1,5 +1,7 @@
 # xlu.yml with a move's stages 6 cycles deep, a fold's and an exchange's still 3.
 cp_trace: 1
 tpu_xlu_fold_latency_cycles: 3
+tpu_xlu_exchange_32bit_latency_cycles: 3
+tpu_xlu_exchange_16bit_latency_cycles: 3
 tpu_xlu_input_entries: 8
 tpu_xlu_move_latency_cycles: 6

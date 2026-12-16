@@ -1,5 +1,8 @@
 # The cross-lane unit of xlu.yml taking 1024 bytes a cycle into its stages: on 128 lanes, two 32-bit elements.
 cp_trace: 1
 tpu_xlu_fold_latency_cycles: 3
+tpu_xlu_exchange_32bit_latency_cycles: 3
+tpu_xlu_exchange_16bit_latency_cycles: 3
 tpu_xlu_input_entries: 8
+tpu_xlu_move_latency_cycles: 3
 tpu_xlu_bytes_per_cycle: 1024

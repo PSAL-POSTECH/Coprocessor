@@ -3,6 +3,8 @@
 
 #include "cp.hpp"
 
+#include "../required.hpp"
+
 namespace {
 
 class ExpUnit : public cp::Unit {
@@ -15,7 +17,8 @@ class ExpUnit : public cp::Unit {
 
   // The pipeline has latency L and takes a new row every cycle.
   void configure(const cp::Params &params) override {
-    const uint64_t latency = params.uint("exp_unit_latency_cycles", 10);
+    const uint64_t latency =
+        examples::required(params, "exp_unit_latency_cycles", "the pipeline's depth");
     if (latency == 0) {
       throw cp::ParamError("exp_unit_latency_cycles", "0", "is not a pipeline depth: at least 1");
     }

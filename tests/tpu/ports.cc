@@ -39,8 +39,18 @@ class Run {
     cp_params config = {nullptr, [](void *, const char *key) -> const char * {
                             static const std::map<std::string, std::string> machine = {
                                 {"vpu_num_lanes", "4"},
-                                {"tpu_xlu_fold_latency_cycles", "3"}, {"tpu_xlu_input_entries", "8"},
-                                {"tpu_sfu_latency_cycles", "4"}, {"vpu_spad_size_kb_per_lane", "512"}};
+                                {"tpu_sfu_latency_cycles", "4"},
+                                {"tpu_sfu_queue_registers", "16"},
+                                {"tpu_misc_issue_width", "2"},
+                                {"tpu_xlu_fold_latency_cycles", "3"},
+                                {"tpu_xlu_move_latency_cycles", "3"},
+                                {"tpu_xlu_exchange_32bit_latency_cycles", "3"},
+                                {"tpu_xlu_exchange_16bit_latency_cycles", "3"},
+                                {"tpu_xlu_input_entries", "8"},
+                                {"tpu_xlu_output_entries", "65535"},
+                                {"tpu_xlu_issue_width", "1"},
+                                {"tpu_xlu_bytes_per_cycle", "16"},
+                                {"vpu_spad_size_kb_per_lane", "512"}};
                             const auto found = machine.find(key);
                             return found == machine.end() ? nullptr : found->second.c_str();
                           }};
@@ -102,7 +112,7 @@ std::string n(uint64_t v) { return std::to_string(v); }
 // then the commits.
 void list() {
   Run run;
-  const cp_stat expected[] = {{"SFU", "instructions", 1}, {"MISC", "instructions", 2}, {"XLU", "elements", 1},
+  const cp_stat expected[] = {{"SFU", "instructions", 1}, {"MISC", "instructions", 2}, {"XLU", "bytes_in", 16},
                                 {"XLU", "elements_in_flight", 0}};
   const size_t counters = sizeof expected / sizeof expected[0];
   const size_t stats = m->num_stats(run.self());
@@ -118,7 +128,7 @@ void list() {
     if (strcmp(s->group, "committed") || strcmp(s->name, m->encodings[e].name) || s->capacity)
       differs = std::string("commit entry ") + n(e) + " is " + s->group + "." + s->name;
   }
-  check(differs.empty(), n(counters) + " counters (SFU/MISC.instructions, XLU.elements with its _in_flight), "
+  check(differs.empty(), n(counters) + " counters (SFU/MISC.instructions, XLU.bytes_in with XLU.elements_in_flight), "
                          "none of the ports, queues and pipelines, then one "
                          "commit count per encoding" + (differs.empty() ? "" : "; but " + differs));
 }
@@ -143,10 +153,10 @@ void sfu_and_xlu() {
   xlu.next();
   xlu.issue(XLU_PUSH, 5);
   for (int c = 2; c <= 30; c++) xlu.next();
-  const uint64_t elements = xlu.stat("XLU", "elements");
+  const uint64_t bytes = xlu.stat("XLU", "bytes_in");
   const uint64_t held = xlu.stat("XLU", "elements_in_flight");
-  check(elements == 5 && held == 15,
-        "a push of 5 through 3 slots: XLU.elements " + n(elements) + ", elements_in_flight " + n(held) + " (5 x 3)");
+  check(bytes == 80 && held == 15, "a push of 5 32-bit elements on 4 lanes through 3 slots: XLU.bytes_in " + n(bytes) +
+                                       " (5 x 16), elements_in_flight " + n(held) + " (5 x 3)");
 
 }
 
@@ -243,20 +253,29 @@ void fewer_pushed() {
             "\"; expected 1, \"" + one_line(expected) + "\"");
 }
 
-// Tiles of 4 popped by 2 twice: each tile's pops are issued 1 and 1 cycles after its push and wait at the head; the
-// fourth element enters the stages 4 cycles after the push's head and leaves 3 later, the tile is taken, lined and
-// popped by both in the next three cycles, and the next push is accepted the cycle after: 10 after the second pop.
+// Tiles of 4 popped by 2 twice, a tile every 13 cycles. Tile 0: its pop is issued 1 cycle after its push, the second
+// pop 1 after that, the next push 11 after that. Every later tile: its first pop 2 cycles after its push, the second 1
+// after it, the next push 10 after that. insns() holds 2 instructions (2 x tpu_xlu_issue_width): a push enters it when
+// the tile before's first pop leaves, beside that tile's second pop, which takes its 2 slots one a cycle (16 bytes a
+// cycle, an element of 4 lanes x 4 bytes, the rate shared by both pops) and leaves 2 cycles later; only then has the
+// next pop room.
 void xlu_shallower() {
   Run run;
-  int as_first = 0;
+  int as_first = 0, first_pop = 0, first_rest = 0, first_push = 0;
   const int first = wait_for(run, XLU_PUSH, 4);
   for (int tile = 0; tile < 100; tile++) {
     const int pop = wait_for(run, XLU_POP, 2), rest = wait_for(run, XLU_POP, 2), push = wait_for(run, XLU_PUSH, 4);
-    as_first += pop == 1 && rest == 1 && push == 1 + 4 + 3 + 1 + 1 + 1 - 1;
+    if (tile == 0) {
+      first_pop = pop, first_rest = rest, first_push = push;
+    }
+    as_first += tile > 0 && pop == 2 && rest == 1 && push == 10;
   }
-  check(first == 1 && as_first == 100, "xlu: 100 tiles pushed by 4 and popped by 2 twice: " + n(as_first) +
-                                           " first pops issued 1 cycle after their own push, the second 1 after it "
-                                           "and the next push 10 after that; expected 100");
+  check(first == 1 && first_pop == 1 && first_rest == 1 && first_push == 11,
+        "xlu: tile 0 pushed by 4 in cycle " + n(first) + ", its pops " + n(first_pop) + " and " + n(first_rest) +
+            " cycles after, the next push " + n(first_push) + " after that; expected 1, 1 and 1, 11");
+  check(as_first == 99, "xlu: 99 later tiles pushed by 4 and popped by 2 twice: " + n(as_first) +
+                            " first pops issued 2 cycles after their own push, the second 1 after it and the next "
+                            "push 10 after that; expected 99");
 }
 
 }  // namespace

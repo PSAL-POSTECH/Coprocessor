@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../required.hpp"
 #include "machine.hpp"
 
 #include "dma.hpp"
@@ -57,7 +58,7 @@ class Misc : public cp::Unit {
   // width a cycle; a slot is free the cycle after its pop, so 2 x width slots sustain it. A fresh
   // Dma each time.
   void configure(const cp::Params &config) override {
-    const uint64_t width = config.uint(WIDTH_KEY, 2);
+    const uint64_t width = examples::required(config, WIDTH_KEY, "the instructions issued a cycle");
     if (width == 0) {
       throw cp::ParamError(WIDTH_KEY, "0", "is not an issue width: at least 1");
     }

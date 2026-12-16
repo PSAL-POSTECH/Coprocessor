@@ -11,13 +11,13 @@ about the tpu units.
 
 ```mermaid
 flowchart LR
-  I["custom-2 / custom-1<br>instruction"] --> M{"Tpu (cp::Model)<br>tpu.cc:12"}
+  I["custom-2 / custom-1<br>instruction"] --> M{"Tpu (cp::Model)<br>tpu.cc"}
   M -->|"sfu_push, sfu_pop"| S["tpu::Sfu<br>SFU"]
   M -->|"vlane_idx, compute, pack, unpack,<br>dma_config_desc, mvin, mvout ..."| C["tpu::Misc<br>MISC"]
   M -->|"xlu_push, xlu_set_pattern,<br>xlu_push_reduce, xlu_pop"| X["tpu::Xlu<br>XLU"]
 ```
 
-- [tpu.cc:17-19](tpu.cc#L17-L19) lists the units and the names their
+- [tpu.cc](tpu.cc) lists the units and the names their
   statistics use: `SFU`, `MISC`, `XLU`. An instruction goes
   to the first unit whose encoding matches it
   (`cp::Model::decode`, [src/cp.cc](../../src/cp.cc)). Nothing on
@@ -27,7 +27,7 @@ flowchart LR
   adds its queues to it by overriding `cp::Unit::trace_queues`.
 - [mxu.hpp](mxu.hpp) is in this directory, but `libtpu.so` does not hold it.
   It is the matrix unit of [tpuv6e](../tpuv6e/README.md) and
-  [tpuv3](../tpuv3/README.md) (`tpuv6e.cc:29`, `tpuv3.cc:30`), which also use
+  [tpuv3](../tpuv3/README.md) (`tpuv6e.cc`, `tpuv3.cc`), which also use
   `Sfu`, `Misc` and `Xlu` from here.
 - [values.hpp](values.hpp) holds the number formats every unit uses.
   [dma.hpp](dma.hpp) is the DMA that `tpu::Misc` carries out.
@@ -71,8 +71,8 @@ custom-1 (opcode 0x2B): .insn r 0x2b, 3, <funct7>, x0, a0, a1
 ```
 
 The match words and masks are each unit's `cp::Encoding` constants, registered
-in its constructor: [sfu.hpp:53-55](sfu.hpp#L53-L55),
-[misc.hpp:28-38](misc.hpp#L28-L38), [xlu.hpp:73-76](xlu.hpp#L73-L76). Most masks
+in its constructor: [sfu.hpp](sfu.hpp),
+[misc.hpp](misc.hpp), [xlu.hpp](xlu.hpp). Most masks
 are `0xFE00707F`: funct6, vm, funct3 and the opcode. unpack_lo and unpack_hi
 also match the field (`0xFE0FF07F`). sfu_push and
 xlu_push differ only in funct3 (`0x2E00005B` and `0x2E00305B`).
@@ -140,7 +140,7 @@ commits one cycle after that. A group of m registers enters one a cycle.
 
 `tests/tpu/sfu.S` issues five pushes of `2^x`, their five pops, then three
 links of a chain: a push of `1/x`, `log2` and `erf`, each of what the pop
-before it returned, and its pop. On gem5 with `tests/tpu/trace.yml`:
+before it returned, and its pop. On gem5 with `build/tpu-trace.yml`:
 
 ```
 [cp] issue sfu_push: the first, input queue 0, output queue 0
@@ -168,13 +168,13 @@ the first two pops commit 2 cycles after their issue and every 12 above is 6.
 
 <details><summary>Reproduce</summary>
 
-`sfu.S` on `tests/tpu/trace.yml`, and on a description of `cp_trace: 1` and
+`sfu.S` on `build/tpu-trace.yml`, and on that description with
 `tpu_sfu_latency_cycles: 4`, as [Running the examples](#running-the-examples-on-this-page)
 runs a program on gem5.
 </details>
 
 [eup.S](#running-the-examples-on-this-page), two pushes of a group of eight
-registers and their two pops, on gem5 with `tests/tpu/trace.yml`:
+registers and their two pops, on gem5 with `build/tpu-trace.yml`:
 
 ```
 [cp] issue sfu_push: the first, input queue 0, output queue 0
@@ -202,14 +202,14 @@ keys are [below](#keys-read-from-the-machine-description).
 `minimum` and `maximum` are the f32 least and greatest that carry a NaN, as the
 v6e's `vmin.f32` and `vmax.f32` (XLA's `minimum`, `maximum`) do in one
 instruction where RISC-V's `vfmin` and `vfmax` return the operand that is not a NaN. Its `insns()`
-takes `tpu_misc_issue_width` (default 2) a cycle, 2 x that deep
-([misc.hpp:47-55](misc.hpp#L47-L55)); at the next `cycle` each pops, spends
+takes `tpu_misc_issue_width` a cycle, 2 x that deep
+([misc.hpp](misc.hpp)); at the next `cycle` each pops, spends
 one slot of the `issue` port, writes its values (Spike) and completes
-([misc.hpp:60-75](misc.hpp#L60-L75)). So each is done one cycle after its
+([misc.hpp](misc.hpp)). So each is done one cycle after its
 issue.
 
 `tests/tpu/one_cycle.S` runs an `sfu_push`, its `sfu_pop`, then the
-eight Misc instructions. On gem5 (`examples/gem5_se.py`, `tests/tpu/trace.yml`)
+eight Misc instructions. On gem5 (`examples/gem5_se.py`, `build/tpu-trace.yml`)
 they go two a cycle. "0 cycles after the last issue" is the second of a pair:
 
 ```
@@ -229,7 +229,8 @@ they go two a cycle. "0 cycles after the last issue" is the second of a pair:
 The width is a key. On the [generic gem5 machine](#the-gem5-machine), whose CPU
 issues up to 12 instructions a cycle, the same program gives:
 
-- default: at most 2 Misc instructions a cycle; `MISC.instructions` 8, of
+- `tpu_misc_issue_width: 2` (`build/tpu-trace.yml`): at most 2 Misc
+  instructions a cycle; `MISC.instructions` 8, of
   capacity 2.
 - `tpu_misc_issue_width: 3`: 3 a cycle (`vlane_idx`, `compute` and
   `dma_config_desc` issue together); `MISC.instructions` of capacity 3.
@@ -238,9 +239,9 @@ issues up to 12 instructions a cycle, the same program gives:
 
 <details><summary>Reproduce</summary>
 
-`one_cycle.S` on `tests/tpu/trace.yml`, on `examples/gem5_se.py` and on
-`examples/tpu/gem5/script_systolic.py`; for the widths, a description of
-`cp_trace: 1`, `vpu_spad_size_kb_per_lane: 512` and the key. The count is
+`one_cycle.S` on `build/tpu-trace.yml`, on `examples/gem5_se.py` and on
+`examples/tpu/gem5/machine.py`; for the widths, `build/tpu-trace.yml` with the
+key in place of its `tpu_misc_issue_width`. The count is
 `MISC.instructions` of `m5out/stats.txt`; its capacity is the model's descriptor
 entry ([Statistics](#statistics-each-units-counters)).
 </details>
@@ -248,14 +249,14 @@ entry ([Statistics](#statistics-each-units-counters)).
 ### What the Misc instructions compute
 
 - `vlane_idx`: every element of `vd` is its lane's number, written as 64 bits
-  whatever the element width ([misc.hpp:135-138](misc.hpp#L135-L138)).
+  whatever the element width ([misc.hpp](misc.hpp)).
 - `compute`: nothing.
 - `pack` (the v6e's `vpack.c.bf16`): `vd` gets `vl` 32-bit words. Their bf16
   halves are `vs2`'s `vl` singles, then `vs1`'s, rounded to nearest even;
-  element `2w` goes in the low half of word `w` ([misc.hpp:96-112](misc.hpp#L96-L112)).
+  element `2w` goes in the low half of word `w` ([misc.hpp](misc.hpp)).
 - `unpack_lo` / `unpack_hi` (the v6e's `vunpack.c.l/h.bf16`): the other way.
   `vs2`'s `vl` words hold `2 vl` bf16; `vd` gets elements `0 .. vl-1` (lo) or
-  `vl .. 2vl-1` (hi) as singles, widened exactly ([misc.hpp:115-132](misc.hpp#L115-L132)).
+  `vl .. 2vl-1` (hi) as singles, widened exactly ([misc.hpp](misc.hpp)).
 
 A pack of four singles, `vl` = 2:
 
@@ -289,7 +290,7 @@ leaves `insns()`, one cycle after its issue.
 - `dma_config_desc` takes the descriptor's address from `x[rs1]`. `mvin`,
   `mvin2`, `mvin3` and `mvout` read the descriptor when they run: `x[rs1]` is
   the memory address, `x[rs2]` the scratchpad address.
-- The descriptor ([dma.hpp:66-88](dma.hpp#L66-L88)): `dim_size[4]` at byte 0,
+- The descriptor ([dma.hpp](dma.hpp)): `dim_size[4]` at byte 0,
   `dim_low[4]` at 16, `dim_high[4]` at 32 (int32 each); `mm_stride[4]` at 48,
   `spad_stride[4]` at 80 (uint64 each); `element_size` at 112, `vlane_stride`
   at 114, `split_axis` at 116, `flags` at 118 (indirect, masked, accumulate,
@@ -300,13 +301,13 @@ leaves `insns()`, one cycle after its issue.
   attributes the compiler records.
 - A transfer needs `vpu_spad_size_kb_per_lane`. Without it the transfer is a
   `fault` as it leaves `insns()`, on both simulators
-  ([misc.hpp:64-67](misc.hpp#L64-L67)): Spike ends with
+  ([misc.hpp](misc.hpp)): Spike ends with
   `tpu: mvin: the machine description has no vpu_spad_size_kb_per_lane`
   (exit 1); gem5 issues and commits the instruction, prints the same line and
   exits 1.
 - A transfer that leaves a lane's scratchpad is a `fault` with exit code 200,
-  `MVIN ERROR: Scratchpad address overflow: 0x...` ([misc.hpp:68-73](misc.hpp#L68-L73),
-  [dma.hpp:33-40](dma.hpp#L33-L40)). Only Spike reaches it: gem5 runs no values.
+  `MVIN ERROR: Scratchpad address overflow: 0x...` ([misc.hpp](misc.hpp),
+  [dma.hpp](dma.hpp)). Only Spike reaches it: gem5 runs no values.
 
 <details><summary>Reproduce</summary>
 
@@ -328,49 +329,54 @@ tpu: mvin: the machine description has no vpu_spad_size_kb_per_lane
 
 The cross-lane unit moves a tile across the lanes, or folds it across them. It
 is timed as a black box: only how many elements go in and come out is timed,
-not how the tile moves inside. Its blocks ([xlu.hpp:407-414](xlu.hpp#L407-L414)):
+not how the tile moves inside. Its blocks ([xlu.hpp](xlu.hpp)):
 
 ```
 xlu_push ─► queue ─► [ stages | moves ] ─► buffer ══ first pop ══► line ─► out ─► xlu_pop
-            tpu_xlu_   tpu_xlu_latency_     holds     takes the      1 stage; the           takes
-            queue_     cycles / tpu_xlu_    any tile  whole tile,    whole result           exactly vl
-            entries    move_latency_cycles            computes it    is one entry
-            tpu_xlu_elements_per_cycle enter the stages a cycle
+            tpu_xlu_   tpu_xlu_fold_        holds     takes the      1 stage; the           takes
+            input_     latency_cycles /     any tile  whole tile,    whole result           vl, the rate
+            entries    tpu_xlu_move_                  computes it    is one entry           a cycle
+                       latency_cycles
+            tpu_xlu_bytes_per_cycle bytes enter the stages a cycle, and leave to the pops
 ```
 
 Instructions wait in `insns()` in order; only the head works, and a start
 spends one slot of `issue` (`tpu_xlu_issue_width` a cycle;
-[xlu.hpp:139](xlu.hpp#L139), [158-164](xlu.hpp#L158-L164)).
+[xlu.hpp](xlu.hpp)).
 
 - A push of `vl` elements, of any kind, waits at the head for room for all of
-  them in the input queue ([xlu.hpp:205](xlu.hpp#L205)), then puts them in
-  and completes. They enter the stages in groups of `gcd(vl,
-  tpu_xlu_elements_per_cycle)`, one group a cycle, a move's tile through
+  them in the input queue ([xlu.hpp](xlu.hpp)), then puts them in
+  and completes. They enter the stages in groups of `gcd(vl, rate)`, one group
+  a cycle, where the rate is `tpu_xlu_bytes_per_cycle / (vpu_num_lanes
+  * bits / 8)` elements, a move's tile through
   `moves`, a fold's or an exchange's through `stages`
-  ([xlu.hpp:128-138](xlu.hpp#L128-L138), [223-228](xlu.hpp#L223-L228)).
+  ([xlu.hpp](xlu.hpp)).
 - The first pop after pushes starts, waits until the whole tile is in the
   buffer, takes it at once and computes the result (Spike). The result has one
   slot per element, or `vpu_num_lanes` slots for an exchange
-  ([xlu.hpp:155](xlu.hpp#L155), [245-269](xlu.hpp#L245-L269)).
+  ([xlu.hpp](xlu.hpp)).
 - The whole result leaves together, through the output line of one stage, as
-  one entry of that many slots. Each pop takes exactly `vl` of them
-  ([xlu.hpp:275-291](xlu.hpp#L275-L291)).
+  one entry of that many slots. Each pop takes `vl` of them, at most the
+  rate a cycle
+  ([xlu.hpp](xlu.hpp)).
 - A push after a pop drops what is left of a fold's or an exchange's result
-  ([xlu.hpp:206-209](xlu.hpp#L206-L209)); a move's leftover slots stay, and
+  ([xlu.hpp](xlu.hpp)); a move's leftover slots stay, and
   the next pop takes them before any new tile.
 - A pop is accepted at once and waits at the head, and so does everything
   behind it. A pop of more than is left, once nothing is on its way, is a
-  `fault` ([xlu.hpp:270-274](xlu.hpp#L270-L274)):
+  `fault` ([xlu.hpp](xlu.hpp)):
   `tpu: xlu pop: 8 elements asked, 3 left`.
 
-How long the stages are on hardware is not known to this model: the 10 of
-`tpu_xlu_fold_latency_cycles` is a placeholder ([xlu.hpp:396-397](xlu.hpp#L396-L397)).
+How long the stages are on hardware is not known to this model: the machine
+description states it, and the 10 of the tests' `tpu_xlu_fold_latency_cycles`
+is a placeholder.
 [tpuv6e](../tpuv6e/README.md) gives what was measured on a v6e.
 
 ### One tile, cycle by cycle
 
-`tests/tpu/xlu.S` on gem5 with `tests/tpu/xlu.yml` (3 stages, an input queue of
-8): a push of 2 and its pop of 2, then the first push of the next tile,
+`tests/tpu/xlu.S` on gem5 with `build/tpu-xlu.yml` (3 stages, an input queue of
+8, one 32-bit element a cycle in and out): a push of 2 and its pop of 2, then
+the first push of the next tile,
 accepted behind the pop:
 
 ```
@@ -378,17 +384,17 @@ accepted behind the pop:
 [cp] commit xlu_push: 1 cycles after its issue
 [cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
 [cp] issue xlu_push: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 0
-[cp] commit xlu_pop: 8 cycles after its issue
-[cp] commit xlu_push: 7 cycles after its issue
+[cp] commit xlu_pop: 9 cycles after its issue
+[cp] commit xlu_push: 8 cycles after its issue
 ```
 
 ```
-cycle    0      1      2      3      4      5      6      7      8      9
+cycle    0      1      2      3      4      5      6      7      8      9      10
          push   pop
 elem 0          queue  ── stages ────────  buf
 elem 1                 queue  ── stages ────────  buf
-                                                         tile   slots  pop takes 2,
-                                                         taken  made   commits
+                                                         tile   slots  pop    pop takes 1,
+                                                         taken  made   takes 1 commits
 ```
 
 The push's two elements are in the input queue at 1 (the pop's issue line
@@ -396,33 +402,35 @@ shows them). From there: 1 cycle for each element to enter the stages (2 and
 3), 3 in the stages, 1 to be visible in the buffer (6 and 7), 1 for the tile
 to be taken and its result put in the output line (7), 1 for the line (8) and
 1 for the slots to be visible in the output queue, where the pop takes them
-(9): 8 cycles after the pop's issue. The second tile's first push waits at the
-head behind the pop the whole time (`1 in flight`, commit 7 after its issue).
+one a cycle (9 and 10): 9 cycles after the pop's issue. The second tile's first
+push waits at the head behind the pop the whole time (`1 in flight`, commit 8
+after its issue).
 
 The two keys of the box, on `tests/tpu/xlu_fold.S` (a fold push of 2 and its
-pop, timed as `xlu_push`; with `xlu.yml` its pop issues 1 cycle after the push
-and commits 8 cycles after its issue, as above):
+pop, timed as `xlu_push`; with `build/tpu-xlu.yml` its pop issues 1 cycle after the push
+and commits 9 cycles after its issue, as above):
 
-- `tests/tpu/xlu_wide.yml` (`tpu_xlu_elements_per_cycle: 2`): both elements
-  enter in one cycle, and the pop commits 7 cycles after its issue.
-- `tests/tpu/xlu_issue.yml` (`tpu_xlu_issue_width: 2`): the pop issues in
+- `build/tpu-xlu_wide.yml` (`tpu_xlu_bytes_per_cycle: 1024`, two 32-bit
+  elements on 128 lanes): both elements enter in one cycle, the pop takes both
+  slots in one, and it commits 7 cycles after its issue.
+- `build/tpu-xlu_issue.yml` (`tpu_xlu_issue_width: 2`): the pop issues in
   the push's cycle, and both start at the head in the next:
 
 ```
 [cp] issue xlu_push_reduce: the first, input queue 0, output queue 0
 [cp] issue xlu_pop: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
 [cp] commit xlu_push_reduce: 1 cycles after its issue
-[cp] commit xlu_pop: 9 cycles after its issue
+[cp] commit xlu_pop: 10 cycles after its issue
 ```
 
 Then `xlu.S` pushes eight more of 2 with no pop. The first waited behind the
-pop (above); the second is accepted as it leaves, 8 cycles after it. Then the
+pop (above); the second is accepted as it leaves, 9 cycles after it. Then the
 input queue fills by one a cycle (2 in, 1 out), and the buffer (the trace's
 "output queue") starts to fill after the 3 stages. The eighth finds room for 1
 and waits a cycle at the head:
 
 ```
-[cp] issue xlu_push: 8 cycles after the last issue, 0 in flight, input queue 1, output queue 0
+[cp] issue xlu_push: 9 cycles after the last issue, 0 in flight, input queue 1, output queue 0
 [cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
 [cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 3, output queue 0
 [cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 1
@@ -433,22 +441,23 @@ and waits a cycle at the head:
 ```
 
 The buffer holds the whole tile, 16 elements, and the line never stops. A
-push more adds 2 more. The first pop takes all 18 and 2 of the slots; the
-second pop, accepted behind it, takes 2 more in the same cycle:
+push more adds 2 more. The first pop takes all 18 and 2 of the slots, one a
+cycle; the second pop, accepted behind it, takes its first slot in the cycle
+the first takes its last, and its second in the next:
 
 ```
-[cp] issue xlu_push: 353 cycles after the last issue, 0 in flight, input queue 0, output queue 16
+[cp] issue xlu_push: 352 cycles after the last issue, 0 in flight, input queue 0, output queue 16
 [cp] commit xlu_push: 1 cycles after its issue
 [cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 16
 [cp] issue xlu_pop: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 16
-[cp] commit xlu_pop: 8 cycles after its issue
-[cp] commit xlu_pop: 7 cycles after its issue
+[cp] commit xlu_pop: 9 cycles after its issue
+[cp] commit xlu_pop: 9 cycles after its issue
 ```
 
 <details><summary>Reproduce</summary>
 
-`xlu.S` on `tests/tpu/xlu.yml`; `xlu_fold.S` on `xlu.yml`, `xlu_wide.yml` and
-`xlu_issue.yml`. The 353 is the program's `nop`s.
+`xlu.S` on `build/tpu-xlu.yml`; `xlu_fold.S` on `build/tpu-xlu.yml`, `build/tpu-xlu_wide.yml` and
+`build/tpu-xlu_issue.yml`. The 352 is the program's `nop`s.
 </details>
 
 ### What it computes
@@ -468,13 +477,13 @@ The push's field (bits 19:15) is the operation:
 
 The pattern of the shuffle before is set by `xlu_set_pattern` (`sf.vc.ivv 0x3`):
 `vl` words of `vs2` in each lane, a lane number each, kept until the next set
-([xlu.hpp:234-241](xlu.hpp#L234-L241)). Each push takes it as it is carried
+([xlu.hpp](xlu.hpp)). Each push takes it as it is carried
 out, its element i reading entry i mod the pattern's width, so a set between
 two pushes of one tile changes only the pushes after it. This is the v6e's
 `vset.pattern.permute` before its `vperm`s: one set serves every register a
 pattern moves, and no register holds the pattern while they push. The tile is
 shuffled, exchanged and shuffled by `transform`
-([xlu.hpp:311-355](xlu.hpp#L311-L355)). Elements are raw 8, 16 or 32 bits.
+([xlu.hpp](xlu.hpp)). Elements are raw 8, 16 or 32 bits.
 
 A 4-lane tile, pushed and popped with four different fields, on Spike:
 
@@ -497,7 +506,7 @@ Field 0 gives the tile back unchanged.
 
 A shuffle by a pattern needs a lane number for every column it walks. Without
 one, the first pop is a `fault` with exit code 201
-([xlu.hpp:359-371](xlu.hpp#L359-L371)): Spike exits 201, and so does gem5 as
+([xlu.hpp](xlu.hpp)): Spike exits 201, and so does gem5 as
 the pop commits:
 
 ```
@@ -540,15 +549,15 @@ xlu_push_reduce field 2 (min)            field 3 (argmax)     field 4 (argmin)
   lane 3: 0 1 2 3                          lane 3: 3 3 3 3      lane 3: 0 0 0 0
 ```
 
-- Max and min are the v6e's `vmax.f32` / `vmin.f32` ([xlu.hpp:24-35](xlu.hpp#L24-L35)):
+- Max and min are the v6e's `vmax.f32` / `vmin.f32` ([xlu.hpp](xlu.hpp)):
   a NaN in any lane is the column's answer, and -0 is below +0. For argmax and
-  argmin a NaN's lane wins over any number ([xlu.hpp:331-337](xlu.hpp#L331-L337)).
+  argmin a NaN's lane wins over any number ([xlu.hpp](xlu.hpp)).
 - A tile is one kind and one width. A move pushed into a fold, or a fold of
   another kind or width, is a `fault` at the head (`check_fit`,
-  [xlu.hpp:177-186](xlu.hpp#L177-L186)):
+  [xlu.hpp](xlu.hpp)):
   `tpu: xlu push: a tile of one kind takes a push of another (fold 2, or another width)`.
 - A fold the hardware has no form of is a `fault` too (`check_fields`,
-  [xlu.hpp:166-175](xlu.hpp#L166-L175)): a field above 4, or a bf16 sum,
+  [xlu.hpp](xlu.hpp)): a field above 4, or a bf16 sum,
   argmax or argmin. For a bf16 sum:
   `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16`.
 
@@ -565,17 +574,17 @@ one or two pushes, NaNs, signed zeros and argmax / argmin ties
 ### The 65535 limits
 
 The result leaves as one entry, and an entry holds at most 65535 slots
-(`MAX_SLOTS`, [xlu.hpp:399](xlu.hpp#L399); the buffer and the output queue are
-sized to it, [xlu.hpp:105](xlu.hpp#L105)). So:
+(`MAX_SLOTS`, [xlu.hpp](xlu.hpp); the buffer and the output queue are
+sized to it, [xlu.hpp](xlu.hpp)). So:
 
 - The box holds at most 65535 elements between two pops; a push past that is
-  a `fault` ([xlu.hpp:182-184](xlu.hpp#L182-L184)). Pushing 64 elements at a
+  a `fault` ([xlu.hpp](xlu.hpp)). Pushing 64 elements at a
   time, the 1024th push finds 65472 held:
   ```
   tpu: xlu push: 65472 elements held, and a result holds at most 65535; a pop must take them first
   ```
 - `vpu_num_lanes` is at most 65535, the slots of an exchange
-  ([xlu.hpp:96-98](xlu.hpp#L96-L98)). gem5 stops on 65536:
+  ([xlu.hpp](xlu.hpp)). gem5 stops on 65536:
   ```
   tpu: machine description: vpu_num_lanes: '65536' is more than 65535 lanes: an exchange's result of that many slots does not fit one entry
   ```
@@ -596,7 +605,7 @@ standard error and exits as the instruction's execute returns; gem5 prints it
 and exits when the instruction commits
 (`cp::Model::commit`), so a squashed
 one never does. Only the DMA's checks of what it reads (the descriptor, an
-index, an address) call `fail` ([values.hpp:18-26](values.hpp#L18-L26))
+index, an address) call `fail` ([values.hpp](values.hpp))
 directly and are Spike's alone: gem5 sees no values.
 
 `tests/tpu/functional/refused.c` runs each of these, and `run.sh` checks the
@@ -618,12 +627,11 @@ elements, and a transfer with no scratchpad.
 
 Other reasons in the code: `sfu_push` or `sfu_pop` on
 elements of other than 32 bits ([sfu.hpp](sfu.hpp)); an
-`xlu_push_reduce` fold above 4 ([xlu.hpp:170-171](xlu.hpp#L170-L171)); an
-`xlu_set_pattern` of other than 32 bits ([xlu.hpp:168](xlu.hpp#L168)); a
+`xlu_push_reduce` fold above 4 ([xlu.hpp](xlu.hpp)); an
+`xlu_set_pattern` of other than 32 bits ([xlu.hpp](xlu.hpp)); a
 descriptor that splits axis 4 or more, has an element size or a lane stride of
 0, has a dimension of 0, or reaches past its tensor; an index of other than 1,
-2, 4 or 8 bytes ([dma.hpp:90-93](dma.hpp#L90-L93), [163](dma.hpp#L163),
-[258](dma.hpp#L258)).
+2, 4 or 8 bytes ([dma.hpp](dma.hpp)).
 
 <details><summary>Reproduce</summary>
 
@@ -634,42 +642,53 @@ named in `refused.c`.
 
 ## Keys read from the machine description
 
-Each key, its default, and what it changes. The sections above show most of
-them at work.
+Each key and what it changes. Every key is required but `cp_trace` and the
+DMA's two: a machine description that leaves one out is refused at `configure`
+("is required", [examples/required.hpp](../required.hpp)). The sections above
+show most of them at work.
 
 Sfu
-- `tpu_sfu_latency_cycles` (10): the EUP's stages, a push's latency; at least 1. 0 stops gem5 with
+- `tpu_sfu_latency_cycles`: the EUP's stages, a push's latency; at least 1. 0 stops gem5 with
   `tpu_sfu_latency_cycles: '0' is not a pipeline depth: at least 1`.
-- `tpu_sfu_queue_registers` (16): registers the EUP's input queue and output
+- `tpu_sfu_queue_registers`: registers the EUP's input queue and output
   queue each hold. A push of a larger group puts in what fits and waits at the
   head for the rest. At least 1.
 
 Misc and the DMA
-- `tpu_misc_issue_width` (2): Misc instructions a cycle, the width of `issue`
+- `tpu_misc_issue_width`: Misc instructions a cycle, the width of `issue`
   and of `insns()` (2 x the width deep); at least 1.
-- `vpu_spad_size_kb_per_lane` (none): one lane's scratchpad. A transfer
+- `vpu_spad_size_kb_per_lane` (optional): one lane's scratchpad. A transfer
   without it is a `fault`.
 - `vpu_spad_base_vaddr` (`0xD0000000`): where the scratchpad starts, written `0x...`.
 
 Xlu
-- `vpu_num_lanes` (128): the lanes, and the slots of an exchange; 1 to 65535.
-- `tpu_xlu_fold_latency_cycles` (10, a placeholder): its stages for a tile whose first
-  push is a fold or an exchange; at least 1.
-- `tpu_xlu_move_latency_cycles` (`tpu_xlu_fold_latency_cycles`): its stages for a tile
+- `vpu_num_lanes`: the lanes, and the slots of an exchange; 1 to 65535.
+- `tpu_xlu_fold_latency_cycles`: its stages for a tile whose first
+  push is a fold; at least 1.
+- `tpu_xlu_move_latency_cycles`: its stages for a tile
   whose first push is a move; at least 1.
-- `tpu_xlu_input_entries` (256): its input queue; at least 1. The buffer and
-  the output queue hold 65535.
-- `tpu_xlu_elements_per_cycle` (1): elements entering the stages a cycle; a
-  group carries as many as divide `vl`; 1 to `tpu_xlu_input_entries`.
-- `tpu_xlu_issue_width` (1): XLU instructions accepted a cycle, and starts
+- `tpu_xlu_exchange_32bit_latency_cycles`, `tpu_xlu_exchange_16bit_latency_cycles`:
+  its stages for an exchange's tile of 32-bit and of 16-bit elements; at least 1.
+- `tpu_xlu_input_entries`: its input queue; at least 1. The buffer holds 65535.
+- `tpu_xlu_output_entries`: the slots its output queue holds; `vpu_num_lanes`
+  to 65535.
+- `tpu_xlu_bytes_per_cycle`: bytes entering the stages a cycle, and leaving to
+  the pops; at least one 32-bit element, `vpu_num_lanes x 4`. An element is
+  `vpu_num_lanes` values, so `bytes / (vpu_num_lanes * bits / 8)` elements
+  enter a cycle, and the pops of a cycle take as many slots together. A group
+  carries as many as divide `vl`.
+- `tpu_xlu_issue_width`: XLU instructions accepted a cycle, and starts
   a cycle at the head; at least 1.
+- `tpu_xlu_units`: the XLUs the machine has, 1 to 4. Required where XLUs
+  are numbered (libtpuv6e.so); the single-XLU models (libtpu.so,
+  libtpuv3.so) do not read it.
 
 All
-- `cp_trace` (0): not 0, a line at every issue and every commit.
+- `cp_trace` (optional, 0 unless stated): not 0, a line at every issue and every commit.
 
-Each unit reads its keys in `configure`: [sfu.hpp:65](sfu.hpp#L65),
-[misc.hpp:47](misc.hpp#L47), [xlu.hpp:82](xlu.hpp#L82),
-[dma.hpp:24](dma.hpp#L24). A refused value
+Each unit reads its keys in `configure`: [sfu.hpp](sfu.hpp),
+[misc.hpp](misc.hpp), [xlu.hpp](xlu.hpp),
+[dma.hpp](dma.hpp). A refused value
 is a `cp::ParamError`, which stops the run before anything is issued.
 
 ## Statistics: each unit's counters
@@ -684,9 +703,10 @@ of a capacity is a unit TOGSim times; the others are plain counts.
 counter                    capacity                   counts
 SFU.instructions           1                          instructions leaving insns()
 MISC.instructions          tpu_misc_issue_width       instructions issued
-XLU.elements               tpu_xlu_elements_per_cycle elements into the stages
+XLU.bytes_in               tpu_xlu_bytes_per_cycle    bytes into the stages
 XLU.elements_in_flight     0                          elements in the stages, summed over cycles
 ```
+
 
 From the `sfu.S` run above (gem5 prefixes each line with
 `system.cpu.executeFuncUnits.funcUnits8.`): its eight pushes and eight pops
@@ -717,7 +737,7 @@ With `cp_trace: 1` the model prints a line at every issue and every commit
   instruction before it, worked in that same cycle, are.
 - Which units add the queue fields (`trace_queues`, of a `cp::Unit`,
   [cp/unit.hpp](../../include/cp/unit.hpp)): `Xlu`, its input queue and its buffer as
-  "output queue" ([xlu.hpp:143-145](xlu.hpp#L143-L145)); `Sfu`, the EUP's two queues ([sfu.hpp:100-103](sfu.hpp#L100-L103)).
+  "output queue" ([xlu.hpp](xlu.hpp)); `Sfu`, the EUP's two queues ([sfu.hpp](sfu.hpp)).
   `Misc` does not override it and adds nothing.
 - The lines do not change what the model answers, and Spike prints none: its
   execute runs the model's `execute` (`cp::Model::execute`, [src/cp.cc](../../src/cp.cc)).
@@ -761,31 +781,28 @@ and `gem5_script/script_systolic.py` of `PSAL-POSTECH/PyTorchSim` 4b2555a, on
 the gem5 of branch `vcix`.
 
 ```
-gem5.opt -d m5out examples/tpu/gem5/script_systolic.py -c <binary> --model libtpu.so \
-    [--machine-config machine.yml] [--vlane N] [--vlen N]
+gem5.opt -d m5out examples/tpu/gem5/machine.py -c <binary> --model libtpu.so \
+    --machine-config machine.yml
 ```
 
 - `-c`, `--cmd`: the program; `-o`, `--options`: its arguments.
 - `--model`: the model library; required.
 - `--machine-config`: the machine description, the only source of the machine's
-  values. Every key goes to the model, read as `examples/gem5_se.py` reads it,
-  and the CPU's VLEN is its `vpu_vector_length_bits` (256 without the key).
-  The core's issue comes from it too when it states it: `vpu_issue_width` is
-  `executeIssueLimit` (instructions issued a cycle) and
-  `vpu_memory_requests_per_cycle` is `executeLSQRequestsQueueSize` (load/store
-  requests the LSQ takes a cycle); without the key the CPU class's own value
-  (12 and 2 for `RiscvVPU`).
-- `--vlane`, `--vlen`: accepted for a caller that still passes them, and
-  checked: one that differs from the description's `vpu_num_lanes` or
-  `vpu_vector_length_bits` is refused (exit 1). Without the key in the
-  description they set it. They are to go once no caller passes them.
+  values; required. Every key goes to the model, read as `examples/gem5_se.py`
+  reads it. The machine's own values are its keys too, each required, the
+  lanes (`vpu_num_lanes`) and the CPU's VLEN (`vpu_vector_length_bits`) among them: a key
+  left out stops the script (exit 1) with
+  `machine.py: <file>: <key> is required: <what it sets>`.
+  `examples/tpu/machine.yml` states them for this machine
+  ([The machine's keys](#the-machines-keys)).
 - `--cpu`: `RiscvVPU` by default. The parser accepts nine names (ten entries, `RiscvMinorCPU`
   twice), but `machine()`
   builds only `RiscvVPU`, `RiscvMinorCPU` and `RiscvDerivO3CPU`
-  ([script_systolic.py:125-130](gem5/script_systolic.py#L125-L130)). Another
+  ([machine.py](gem5/machine.py)); the
+  description's core and pool are `RiscvVPU`'s, the other two are gem5's
+  classes with their own values. Another
   name stops the script: `--cpu RiscvTimingSimpleCPU` gives
   `KeyError: 'RiscvTimingSimpleCPU'`.
-- `--mem`, `--sparse`: accepted; nothing reads them.
 
 PyTorchSim reads `system.cpu.numCycles` of every dump in `m5out/stats.txt` but
 the last.
@@ -799,9 +816,75 @@ warning: examples/tpu/gem5 is the generic machine; time a model with its own mac
 
 [examples/tpuv6e/gem5](../tpuv6e/README.md) loads this script and calls its
 `arguments`, `machine`, `multiport_scratchpad` and `simulate`; its CPU's pool
-is `vliw_pool` of this `vpu_config.py`. It gets no warning. `machine` takes the system clock (1GHz by
-default); `multiport_scratchpad` takes a `MultiPortScratchpad`'s load, store
-and access ports and its latency.
+is `vliw_pool` of this `vpu_config.py`. It gets no warning. `machine` takes the
+pool (`split_pool` or `vliw_pool`) and the scratchpad (`banked_scratchpad` or
+`multiport_scratchpad`); every value of both is the description's.
+
+### The machine's keys
+
+Each sets one gem5 parameter; every opLat is a unit's latency in cycles.
+
+```
+vpu_num_lanes                      the lanes (checked a number; the model reads it)
+vpu_vector_length_bits             system.cpu.ArchISA.vlen
+core_freq_mhz                      system.clk_domain.clock (MHz)
+vpu_bus_clock_mhz                  the memory bus's clock (MHz)
+vpu_bus_width_bytes                width of the memory bus (SpmXBar width)
+vpu_bus_header_latency_cycles      its header_latency
+vpu_bus_frontend_latency_cycles    its frontend_latency
+vpu_bus_forward_latency_cycles     its forward_latency
+vpu_bus_response_latency_cycles    its response_latency
+vpu_cache_line_bytes               system.cache_line_size
+vpu_memory_size_gb                 system.mem_ranges: one range from address 0 (GiB, as gem5 reads GB); the scratchpad's
+vpu_icache_size_kb                 size of the instruction cache (KiB)
+vpu_icache_ways                    its assoc
+vpu_icache_tag_latency_cycles      its tag_latency
+vpu_icache_data_latency_cycles     its data_latency
+vpu_icache_response_latency_cycles its response_latency
+vpu_icache_mshr_entries            its mshrs
+vpu_icache_targets_per_mshr        its tgts_per_mshr
+vpu_fetch_lines_in_flight          fetch1FetchLimit
+vpu_fetch_backward_delay_cycles    fetch1ToFetch2BackwardDelay
+vpu_fetch_buffer_entries           fetch2InputBufferSize
+vpu_decode_buffer_entries          decodeInputBufferSize
+vpu_decode_width                   decodeInputWidth
+vpu_execute_buffer_entries         executeInputBufferSize
+vpu_execute_width                  executeInputWidth
+vpu_issue_width                    executeIssueLimit
+vpu_commit_width                   executeCommitLimit
+vpu_memory_issue_width             executeMemoryIssueLimit
+vpu_memory_commit_width            executeMemoryCommitLimit
+vpu_memory_accesses_in_flight      executeMaxAccessesInMemory
+vpu_lsq_request_entries            executeLSQRequestsQueueSize
+vpu_store_buffer_entries           executeLSQStoreBufferSize
+vpu_store_buffer_stores_per_cycle  executeLSQMaxStoreBufferStoresPerCycle
+vpu_lsq_transfer_entries           executeLSQTransfersQueueSize
+vpu_scalar_units                   scalar groups of the pool
+vpu_extra_int_units                IntAlu units last in the pool
+vpu_scalar_<fp|int|int_mul|int_div|pred|mem|misc>_latency_cycles   opLat of each scalar unit
+vpu_vector_<config|load_store>_latency_cycles                      opLat of the vector Config and LdStore units
+split_pool:
+vpu_vector_alus                    ALUs of Adder, Multiplier, Divider, Reduce, half in each vector group
+vpu_vector_<add|mul|div|reduce|misc>_latency_cycles                opLat of those units and of Misc
+vliw_pool:
+vpu_valu_slots                     MinorVALUs, half in each vector group
+vpu_valu_latency_cycles            opLat of a MinorVALU
+banked_scratchpad:
+vpu_spad_banks                     SimpleMemory banks
+vpu_spad_bank_interleave_bytes     bytes of a bank before the next
+vpu_spad_bandwidth_gb_per_s        bandwidth of all banks, shared evenly (GB/s)
+vpu_spad_bank_latency_ns           latency of a bank (ns)
+multiport_scratchpad:
+vpu_spad_<load|store|access>_ports load_ports, store_ports, access_ports
+vpu_spad_latency_cycles            latency
+```
+
+This machine's (`examples/tpu/machine.yml`): 128 lanes, VLEN 256; 1000 and 8000 MHz; a bus 64 bytes wide, latencies 0, lines of 64 bytes, 16 GiB of memory; an instruction cache of 8192 KiB, 8 ways,
+latencies 0, 16 MSHRs of 20 targets; fetch 8 lines, delay 0, buffers 8; decode
+8 wide, buffer 8; execute buffer 128, 12 wide, issue and commit 12; memory
+issue and commit 8, 8 accesses, 2 requests, store buffer 8 and 8 a cycle, 8
+transfers; 2 scalar groups, 2 more IntAlu, 4 ALUs; every opLat 1; 2 banks of
+64 bytes, 64 GB/s, 1 ns.
 
 ### The functional unit pool
 
@@ -814,7 +897,7 @@ funcUnits  0- 7  scalar: FP, Int, Int, IntMul, IntDiv, Pred, Mem, Misc       (In
           45-46  two more IntAlu units ("Two more integer units" below)
 ```
 
-Where it differs from PyTorchSim's pool ([vpu_config.py:148-218](gem5/vpu_config.py#L148-L218)):
+Where it differs from PyTorchSim's pool ([vpu_config.py](gem5/vpu_config.py)):
 
 - One `MinorCoprocessorFU` sits where PyTorchSim's pool has `SystolicArray`.
   It hands the model the instructions of PyTorchSim's `SystolicArray`
@@ -839,10 +922,10 @@ Where it differs from PyTorchSim's pool ([vpu_config.py:148-218](gem5/vpu_config
 
 ### Two load/store ports
 
-The LSQ takes two requests a cycle (`executeLSQRequestsQueueSize = 2`,
-[vpu_config.py:306](gem5/vpu_config.py#L306)), and the scratchpad is two banks
-interleaved by the 64-byte line, 32 GB/s each
-([script_systolic.py:189-196](gem5/script_systolic.py#L189-L196)). PyTorchSim's
+The LSQ takes two requests a cycle (`vpu_lsq_request_entries: 2`), and
+the scratchpad is two banks interleaved by the 64-byte line, 32 GB/s each
+(`vpu_spad_banks: 2`, `vpu_spad_bank_interleave_bytes: 64`,
+`vpu_spad_bandwidth_gb_per_s: 64`). PyTorchSim's
 machine has one request and one bank of 32 GB/s.
 
 ```
@@ -872,19 +955,20 @@ take turns.
 
 <details><summary>Reproduce</summary>
 
-This machine's row: `script_systolic.py -c loads --model build/libtpu.so`;
+This machine's row: `machine.py -c loads --model build/libtpu.so
+--machine-config build/tpu-trace.yml`;
 `numCycles` of dumps 2 and 4 of `stats.txt` and each `mem_ctrls*.numReads::cpu.data`
 (`config.ini` gives `0:17179869184:0:64 at 29.000000, 0:17179869184:1:64 at
-29.000000` and `executeLSQRequestsQueueSize=2`). The other row is a copy of
-`examples/tpu/gem5` with `executeLSQRequestsQueueSize = 1`, `spad_num_bank = 1`
-and `spad_bandwidth = "32GB/s"`, on the same binary. The binaries were built
+29.000000` and `executeLSQRequestsQueueSize=2`). The other row is `build/tpu-trace.yml` with
+`vpu_lsq_request_entries: 1`, `vpu_spad_banks: 1` and
+`vpu_spad_bandwidth_gb_per_s: 32`, on the same binary. The binaries were built
 with the toolchain of `setup/versions.env`; the cycle counts depend on the
 built binary.
 </details>
 
 ### Two more integer units
 
-The pool has six `IntAlu` units (`MinorCustomIntFU`, one cycle): four in the
+The pool has six `IntAlu` units (`MinorDefaultIntFU`, one cycle): four in the
 two scalar groups, and two more last in the pool (`funcUnits45` and `46`), so
 every unit before them keeps its index in the statistics. PyTorchSim's pool
 has the four.
@@ -915,10 +999,10 @@ loads.S, 64 B apart      58        55        51
 
 <details><summary>Reproduce</summary>
 
-The 6-unit column: `script_systolic.py -c addresses` and `-c loads` on
-`build/libtpu.so` (`config.ini` lists 6 `opClass=IntAlu`). The 4- and 5-unit
-columns are copies of `examples/tpu/gem5` with the last two, or the last one,
-`MinorCustomIntFU()` removed from `MinorCustomFUPool`, on the same binaries
+The 6-unit column: `machine.py -c addresses` and `-c loads` on
+`build/libtpu.so` with `--machine-config build/tpu-trace.yml` (`config.ini`
+lists 6 `opClass=IntAlu`). The 4- and 5-unit
+columns are `build/tpu-trace.yml` with `vpu_extra_int_units: 0`, or `1`, on the same binaries
 (`numCycles` of the measured dumps). Built with the toolchain of
 `setup/versions.env`.
 </details>
@@ -931,6 +1015,12 @@ result issues 12 cycles after the pop, as on `examples/gem5_se.py`.
 All of `tests/tpu` runs with `tests/tpu/run.sh [build-dir [spike [pk [gem5.opt [qemu-riscv64]]]]]`.
 It leaves each gem5 log as `<build>/tpu-<name>.gem5.log` and the Spike outputs
 under `<build>/tpu-functional/`.
+The machines it runs on, `<build>/tpu-trace.yml`, `<build>/tpu-xlu.yml`,
+`tpu-xlu_wide.yml`, `tpu-xlu_issue.yml` and `tpu-xlu_move.yml`, are
+`examples/tpu/machine.yml` with the keys of the overlay of the same name in
+`tests/tpu` in place of its own (`machine_over` of `scripts/sim.sh`); run
+`tests/tpu/run.sh` once, or make one with
+`machine_over examples/tpu/machine.yml tests/tpu/xlu.yml > build/tpu-xlu.yml`.
 
 A program of `tests/tpu` on gem5, as the traces on this page were made
 (`scripts/sim.sh` gives `rv_program`, `spike_run` and `gem5_run`):
@@ -938,7 +1028,7 @@ A program of `tests/tpu` on gem5, as the traces on this page were made
 ```
 source scripts/sim.sh build
 rv_program tests/tpu/xlu.S xlu
-gem5_run m5out build/libtpu.so tests/tpu/xlu.yml xlu --max-ticks 100000000 | grep '^\[cp\]'
+gem5_run m5out build/libtpu.so build/tpu-xlu.yml xlu --max-ticks 100000000 | grep '^\[cp\]'
 grep '\.cp\.' m5out/stats.txt                      # the statistics
 ```
 
@@ -956,7 +1046,7 @@ spike --extlib=build/libtpu.so --isa=rv64gcv_zfh_xcoprocessor \
 
 rv_program eup.S eup
 riscv64-unknown-elf-objdump -d eup | awk '/<main>:/,/ret/' | grep sf.vc     # the sfu_push and sfu_pop words
-gem5_run m5out build/libtpu.so tests/tpu/trace.yml eup --max-ticks 100000000 | grep '^\[cp\]'
+gem5_run m5out build/libtpu.so build/tpu-trace.yml eup --max-ticks 100000000 | grep '^\[cp\]'
 ```
 
 <details><summary>eup.S</summary>
@@ -1101,5 +1191,5 @@ the `cp-engine` tree as built on 2026-10-24, in the environment image of
 `751354f`, pk `9435c61`, the riscv-gnu-toolchain of 2026.08.27: clang 22, GCC
 16.1.0), with the commands of this section. The gem5 runs of `tests/tpu`'s
 programs use `examples/gem5_se.py` unless the text names the machine
-(`examples/tpu/gem5/script_systolic.py`).
+(`examples/tpu/gem5/machine.py`).
 </details>

@@ -428,7 +428,7 @@ FU's path. A model built on cp::Model lists its units' `cp::Counter`s;
 its widths, queues and pipelines are no statistics (the root README's
 [Statistics](../../README.md#statistics)).
 
-`tests/stats/markers.S` on the `tpu` model (4 lanes, `tests/stats/machine.yml`)
+`tests/stats/markers.S` on the `tpu` model (4 lanes, `build/stats-machine.yml`: `examples/tpu/machine.yml` with the keys of the overlay `tests/stats/machine.yml`, as `tests/stats/run.sh` makes it)
 cuts the run into five windows with m5ops. Dump 1, the special-function unit's
 own lines:
 
@@ -470,7 +470,8 @@ checks `system.cpu.units.Vpu` on the tpu machine of `examples/tpu/gem5/`.
 ```
 source scripts/sim.sh
 rv_program tests/stats/markers.S build/markers
-gem5_run build/m5-markers build/libtpu.so tests/stats/machine.yml build/markers --max-ticks 100000000
+machine_over examples/tpu/machine.yml tests/stats/machine.yml > build/stats-machine.yml
+gem5_run build/m5-markers build/libtpu.so build/stats-machine.yml build/markers --max-ticks 100000000
 awk '/Begin Simulation Statistics/ { s++ } s == 1' build/m5-markers/stats.txt | grep -E 'cp\.SFU|committed\.sfu|numCycles '
 ```
 

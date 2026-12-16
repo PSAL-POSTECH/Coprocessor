@@ -15,8 +15,6 @@ for needed in "$MODEL" "$MACHINE/machine.yml" "$MACHINE/common.h"; do
 done
 failed=0
 rm -rf "$OUT" && mkdir -p "$OUT" || exit 2
-# The machine of tests/tpu/functional with the v6e's two XLUs (tpu_xlu_count): libtpuv6e.so holds numbered ones.
-{ cat "$MACHINE/machine.yml"; echo "tpu_xlu_count: 2"; } > "$OUT/machine.yml"
 
 # Where kernels.S is linked, and the range Spike runs in every lane.
 KERNEL_BASE=0x2000000
@@ -29,7 +27,7 @@ riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,
 # on_model <name> -- <program> [arguments]: standard output to $OUT/<name>.out, on $MACHINE_YML if set.
 on_model() {
   local name=$1; shift 2
-  sim_command "$SIM" "$MODEL" "${MACHINE_YML:-$OUT/machine.yml}" --kernel-addr=$KERNEL_RANGE || return
+  sim_command "$SIM" "$MODEL" "${MACHINE_YML:-$MACHINE/machine.yml}" --kernel-addr=$KERNEL_RANGE || return
   timeout 900 "${SIM_COMMAND[@]}" "$OUT/$1" "${@:2}" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
 }
 
@@ -82,7 +80,7 @@ refused singles-push "tpu: vmatpush: format 0 (singles) is not an operand format
 refused singles-matmul "tpu: vmatmul: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
 
 echo "-- the matrix unit with tpu_mxu_units: 2"
-{ cat "$OUT/machine.yml"; echo "tpu_mxu_units: 2"; } > "$OUT/machine-mxu2.yml"
+machine_with "$MACHINE/machine.yml" 'tpu_mxu_units: 2' > "$OUT/machine-mxu2.yml"
 MACHINE_YML="$OUT/machine-mxu2.yml" on_model mxu-arrays -- mxu arrays; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  two arrays, each its own tile and its own held halves, named in sf.vc.iv's rd and sf.vc.v.i's rs2, popped the other way round: $(tail -n1 "$OUT/mxu-arrays.out") (exit $rc)"

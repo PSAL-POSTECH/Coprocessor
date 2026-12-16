@@ -254,7 +254,7 @@ counted, and a reset keeps them (`include/coprocessor.h:60-62`, `cp.cc:376-390`)
 (`instance.hpp:108-117`). gem5 prints each scalar relative to the last statistics reset: it reads the values at a reset
 and subtracts them at a dump (gem5 `coprocessor_model.cc:96-114`).
 
-The tpu model's list (`tests/stats/run.sh:48`): `MISC.instructions SFU.instructions XLU.elements
+The tpu model's list (`tests/stats/run.sh:48`): `MISC.instructions SFU.instructions XLU.bytes_in
 XLU.elements_in_flight`, and `committed.<encoding>` for each encoding. As gem5's `stats.txt` prints it, each line
 prefixed `system.cpu.executeFuncUnits.funcUnits8.`:
 

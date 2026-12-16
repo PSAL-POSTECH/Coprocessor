@@ -1,11 +1,16 @@
 // Drives the timing face of one instance without gem5: N copies of one instruction, one at a time.
+// The machine description is the key=value arguments after the instruction.
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include "coprocessor.h"
 
@@ -23,13 +28,25 @@ int usage(const char *self, const char *what, const char *text) {
   if (what) {
     fprintf(stderr, "%s: '%s' is not %s\n", self, text, what);
   }
-  fprintf(stderr, "usage: %s model.so insn-hex [count [lmul-log2]]\n", self);
+  fprintf(stderr, "usage: %s model.so insn-hex [count [lmul-log2]] [key=value ...]\n", self);
   return 2;
 }
 
 }  // namespace
 
-int main(int argc, char **argv) {
+int main(int all, char **argv) {
+  // key=value arguments after the instruction are the machine description; the rest positional.
+  std::vector<std::pair<std::string, std::string>> machine;
+  int argc = all;
+  for (int i = 3; i < all; i++) {
+    const char *equals = strchr(argv[i], '=');
+    if (equals) {
+      machine.emplace_back(std::string(argv[i], equals - argv[i]), equals + 1);
+      argc = std::min(argc, i);
+    } else if (argc < all) {
+      return usage(argv[0], "a key=value", argv[i]);
+    }
+  }
   if (argc < 3 || argc > 5) {
     return usage(argv[0], nullptr, nullptr);
   }
@@ -75,9 +92,16 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  cp_params no_config = {nullptr, [](void *, const char *) -> const char * { return nullptr; }};
+  cp_params config = {&machine, [](void *ctx, const char *key) -> const char * {
+                        for (const auto &[k, v] : *static_cast<decltype(machine) *>(ctx)) {
+                          if (k == key) {
+                            return v.c_str();
+                          }
+                        }
+                        return nullptr;
+                      }};
   char error[256] = "";
-  void *self = m->create(&no_config, error, sizeof error);
+  void *self = m->create(&config, error, sizeof error);
   if (!self) {
     fprintf(stderr, "%s: %s: %s\n", argv[1], m->name, error);
     return 1;

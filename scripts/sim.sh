@@ -28,6 +28,24 @@ rv_program() {
   riscv64-unknown-elf-gcc -static "${@:3}" "$2.o" -o "$2" || return
 }
 
+# machine_with <base.yml> ['key: value' ...]: the base description on standard output, each key given in place of the
+# base's line for it
+machine_with() {
+  local base=$1 line drop=()
+  shift
+  for line; do drop+=(-e "^${line%%:*}:"); done
+  if [ ${#drop[@]} -gt 0 ]; then grep -v "${drop[@]}" "$base"; else cat "$base"; fi
+  [ $# -gt 0 ] && printf '%s\n' "$@"
+  return 0
+}
+
+# machine_over <base.yml> <overlay.yml>: machine_with the base and each 'key: value' line of the overlay
+machine_over() {
+  local lines
+  mapfile -t lines < <(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$2")
+  machine_with "$1" "${lines[@]}"
+}
+
 # spike_command <model.so> <machine.yml, or ""> [spike options]
 # Sets SIM_COMMAND to the command that runs a program under Spike, the program (and its arguments) to follow.
 # A machine description says the lanes, the scratchpad and VLEN; without one, VLEN is given here.

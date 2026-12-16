@@ -23,7 +23,26 @@ int main(int argc, char **argv) {
     return 1;
   }
   cp_params config = {nullptr, [](void *, const char *key) -> const char * {
-                          static const std::map<std::string, std::string> machine = {{"vpu_num_lanes", "4"}};
+                          static const std::map<std::string, std::string> machine = {
+                              {"vpu_num_lanes", "4"},
+                              {"tpu_sfu_latency_cycles", "10"},
+                              {"tpu_sfu_queue_registers", "16"},
+                              {"tpu_misc_issue_width", "2"},
+                              {"tpu_xlu_fold_latency_cycles", "10"},
+                              {"tpu_xlu_move_latency_cycles", "10"},
+                              {"tpu_xlu_exchange_32bit_latency_cycles", "10"},
+                              {"tpu_xlu_exchange_16bit_latency_cycles", "10"},
+                              {"tpu_xlu_input_entries", "256"},
+                              {"tpu_xlu_output_entries", "65535"},
+                              {"tpu_xlu_issue_width", "1"},
+                              {"tpu_xlu_bytes_per_cycle", "16"},
+                              {"tpu_mxu_queue_entries", "256"},
+                              {"tpu_mxu_units", "1"},
+                              {"tpu_mxu_registers", "1"},
+                              {"tpu_mxu_issue_slots", "1"},
+                              {"tpu_mxu_word_a_cycle", "0"},
+                              {"tpu_mxu_int8_macs_per_pe", "1"},
+                              {"tpu_mxu_delay_cycles", "7"}};
                           const auto found = machine.find(key);
                           return found == machine.end() ? nullptr : found->second.c_str();
                         }};
@@ -38,7 +57,7 @@ int main(int argc, char **argv) {
   // count per encoding.
   const cp_stat expected[] = {{"TPUV3_SFU", "instructions", 1},
                                 {"TPUV3_MISC", "instructions", 2},
-                                {"TPUV3_XLU", "elements", 1},
+                                {"TPUV3_XLU", "bytes_in", 16},
                                 {"TPUV3_XLU", "elements_in_flight", 0},
                                 {"TPUV3_MXU", "rows", 1},
                                 {"TPUV3_MXU", "rows_in_flight", 0},
@@ -57,7 +76,7 @@ int main(int argc, char **argv) {
     const cp_stat *s = m->stat(self, counters + e);
     ok = !strcmp(s->group, "committed") && !strcmp(s->name, m->encodings[e].name) && !s->capacity;
   }
-  printf("%s  model tpuv3: %zu counters (TPUV3_SFU/MISC.instructions, TPUV3_XLU.elements, TPUV3_MXU.rows of capacity "
+  printf("%s  model tpuv3: %zu counters (TPUV3_SFU/MISC.instructions, TPUV3_XLU.bytes_in, TPUV3_MXU.rows of capacity "
          "1, the _in_flight counts and TPUV3_MXU.active_cycles) in the model's order; then one commit count per "
          "encoding\n",
          ok ? "PASS" : "FAIL", counters);
