@@ -7,7 +7,7 @@ import sys
 import m5
 from m5.objects import *
 
-from machine_description import machine_description, vlen_bits
+from machine_description import agreed, machine_description, vlen_bits
 
 parser = argparse.ArgumentParser()
 parser.add_argument("binary")
@@ -43,7 +43,9 @@ system.clk_domain = SrcClockDomain(clock="1GHz", voltage_domain=VoltageDomain())
 system.mem_mode = "timing"
 system.mem_ranges = [AddrRange("512MB")]
 
-system.cpu = RiscvMinorCPU(executeFuncUnits=ExampleFUPool())
+# The description's vpu_vset_stall_cycles; without one, gem5's own model (-1: every vset an indirect branch).
+system.cpu = RiscvMinorCPU(executeFuncUnits=ExampleFUPool(),
+                           vsetStallCycles=agreed(settings, args.config, "vpu_vset_stall_cycles", None, -1))
 system.cpu.ArchISA.vlen = vlen_bits(settings, args.config)
 
 system.membus = SystemXBar()

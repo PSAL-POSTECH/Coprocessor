@@ -859,6 +859,8 @@ vpu_lsq_request_entries            executeLSQRequestsQueueSize
 vpu_store_buffer_entries           executeLSQStoreBufferSize
 vpu_store_buffer_stores_per_cycle  executeLSQMaxStoreBufferStoresPerCycle
 vpu_lsq_transfer_entries           executeLSQTransfersQueueSize
+vpu_vset_stall_cycles              vsetStallCycles: a vset decode resolves (vsetivli; vsetvli with rs1 = x0) is applied
+                                   at decode, and a vector instruction after it waits this many cycles
 vpu_scalar_units                   scalar groups of the pool
 vpu_extra_int_units                IntAlu units last in the pool
 vpu_scalar_<fp|int|int_mul|int_div|pred|mem|misc>_latency_cycles   opLat of each scalar unit

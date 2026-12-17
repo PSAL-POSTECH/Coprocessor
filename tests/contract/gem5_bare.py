@@ -20,7 +20,8 @@ system.clk_domain = SrcClockDomain(clock="1GHz", voltage_domain=VoltageDomain())
 system.mem_mode = "timing"
 system.mem_ranges = [AddrRange(0x80000000, size="16MB")]
 
-system.cpu = RiscvMinorCPU(executeFuncUnits=BareFUPool())
+# No machine description: gem5's own vset model (-1: every vset an indirect branch), which the contract programs assume.
+system.cpu = RiscvMinorCPU(executeFuncUnits=BareFUPool(), vsetStallCycles=-1)
 
 system.membus = SystemXBar()
 system.cpu.icache_port = system.membus.cpu_side_ports
