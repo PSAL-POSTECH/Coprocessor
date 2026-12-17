@@ -68,27 +68,17 @@ jobs:
   ptb-bump:
     needs: [image, test]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, slurm, x86_64]
+    # GitHub's runner: the job only calls the GitHub and registry APIs (curl, jq, git, all on ubuntu-latest).
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       packages: read
-    container:
-      image: ubuntu:22.04
     concurrency:
       group: ptb-bump
       cancel-in-progress: true
-    env:
-      DEBIAN_FRONTEND: noninteractive
 
     steps:
-      # The runner's containers map one uid, so apt cannot switch to its sandbox user.
-      - name: Install the tools
-        run: |
-          echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99-no-sandbox
-          apt-get update
-          apt-get install -y --no-install-recommends curl jq git ca-certificates
-
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
