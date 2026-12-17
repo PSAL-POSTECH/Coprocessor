@@ -43,9 +43,9 @@ system.clk_domain = SrcClockDomain(clock="1GHz", voltage_domain=VoltageDomain())
 system.mem_mode = "timing"
 system.mem_ranges = [AddrRange("512MB")]
 
-# The description's vpu_vset_stall_cycles; without one, gem5's own model (-1: every vset an indirect branch).
+# The description's vpu_vset_stall_cycles; without one, 0 (a vset decode resolves is applied at decode, no stall).
 system.cpu = RiscvMinorCPU(executeFuncUnits=ExampleFUPool(),
-                           vsetStallCycles=agreed(settings, args.config, "vpu_vset_stall_cycles", None, -1))
+                           vsetStallCycles=agreed(settings, args.config, "vpu_vset_stall_cycles", None, 0))
 system.cpu.ArchISA.vlen = vlen_bits(settings, args.config)
 
 system.membus = SystemXBar()

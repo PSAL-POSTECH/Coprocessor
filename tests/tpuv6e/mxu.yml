@@ -53,7 +53,7 @@ vpu_lsq_request_entries: 2
 vpu_store_buffer_entries: 8
 vpu_store_buffer_stores_per_cycle: 8
 vpu_lsq_transfer_entries: 8
-vpu_vset_stall_cycles: 1
+vpu_vset_stall_cycles: 0
 vpu_scalar_units: 2
 vpu_extra_int_units: 2
 vpu_scalar_fp_latency_cycles: 1
