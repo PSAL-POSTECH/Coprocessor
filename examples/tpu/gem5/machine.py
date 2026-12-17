@@ -101,7 +101,7 @@ def machine(args, pool, scratchpad):
     settings = machine_description(args.machine_config)
     value = values(settings, args.machine_config)
     valid_cpu = {
-        "RiscvMinorCPU": RiscvMinorCPU,
+        "RiscvMinorCPU": lambda: RiscvMinorCPU(vsetStallCycles=value("vpu_vset_stall_cycles", "the stall after a vset")),
         "RiscvDerivO3CPU": RiscvO3CPU,
         "RiscvVPU": lambda: vpu(value, pool),
     }
