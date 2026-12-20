@@ -37,7 +37,7 @@ commits() {
 # unit_stat <run> <group> <counter>: the value of cp.<group>.<counter> in the run's one dump
 unit_stat() { awk -v want=".cp.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
 
-for program in mxu mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu ../tpu/loads; do
+for program in mxu mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu xlu_units ../tpu/loads; do
   rv_program "$HERE/$program.S" "$BUILD/tpuv6e-${program##*/}" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 
@@ -162,6 +162,15 @@ eup4=$(said sfu-4 "issue sfu_pop: 1 cycles after the last issue, 0 in flight, in
   "commit sfu_pop: 13 cycles after its issue")
 report "exit ${rc[sfu]} ${rc[sfu-4]}, lines $eup of 4, $eup4 of 2" "exit 0 0, lines 4 of 4, 2 of 2" \
   "the push queues its eight registers in one cycle (it commits a cycle after its issue; the pop enters insns() the next cycle, input queue 8) and they enter the EUP one a cycle, each leaving tpu_sfu_latency_cycles later, so the pop commits 8 + 10 + 1 cycles after its issue, and 8 + 4 + 1 with a latency of 4"
+
+echo "-- cross-lane units, 128 lanes: folds of eight closed at their push, on xlu0 and xlu1, then both on xlu0"
+machine_with "$BUILD/tpuv6e-128.yml" 'cp_trace: 1' > "$BUILD/tpuv6e-xlu.yml"
+on_gem5 xlu_units xlu_units "$BUILD/tpuv6e-xlu.yml"
+units=$(said xlu_units "issue xlu1_push_reduce: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0" \
+  "issue xlu1_pop: 0 cycles after the last issue, 1 in flight, input queue 8, output queue 0")
+report "exit ${rc[xlu_units]}, lines $units, commits $(commits xlu_units '[a-z0-9_]*')" \
+  "exit 0, lines 2, commits xlu_push_reduce:1 xlu1_push_reduce:1 xlu_pop:28 xlu1_pop:28 xlu_push_reduce:1 xlu_push_reduce:1 xlu_pop:27 xlu_pop:34" \
+  "a fold with [3] goes to xlu1 and one without to xlu0, issued in one cycle, each unit taking its eight elements one a cycle (512 bytes a cycle) through 10 stages: both pops (rs2 0 and 1) commit in one cycle, 28 after their issue; the same folds both on xlu0 are issued a cycle apart and the second's elements enter behind the first's: its pop commits 8 cycles after the first's"
 
 echo "-- the machine PyTorchSim measures on (examples/tpuv6e/gem5)"
 

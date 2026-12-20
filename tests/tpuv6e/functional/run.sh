@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The tpuv6e example's matrix unit on Spike or QEMU, against a formula, and what it refuses; on tests/tpu/functional's machine
+# The tpuv6e example's matrix unit and its two cross-lane units on Spike or QEMU, against a formula, and what it refuses; on tests/tpu/functional's machine
 # (also with tpu_mxu_units: 2) and common.h. Called by tests/tpuv6e/run.sh, once for each simulator.
 # Usage: [SIM=spike|qemu] [QEMU=<qemu-riscv64>] tests/tpuv6e/functional/run.sh <build-dir> <spike> <pk>
 set -uo pipefail
@@ -23,6 +23,8 @@ KERNEL_RANGE=2000000:2100000
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$HERE/kernels.S" -o "$OUT/kernels.o" || { echo "FAIL  kernels.S does not build"; exit 2; }
 riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
   -I "$MACHINE" "$HERE/mxu.c" "$OUT/kernels.o" -o "$OUT/mxu" || { echo "FAIL  mxu.c does not build"; exit 2; }
+riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
+  -I "$MACHINE" "$HERE/xlu_units.c" "$OUT/kernels.o" -o "$OUT/xlu_units" || { echo "FAIL  xlu_units.c does not build"; exit 2; }
 
 # on_model <name> -- <program> [arguments]: standard output to $OUT/<name>.out, on $MACHINE_YML if set.
 on_model() {
@@ -93,5 +95,10 @@ for kind in arrays-add arrays-add-int8; do
   echo "  each array its own tile and input, one vpop of [3] from array 0 their sum (vpop.add of mxu0 and mxu1): $(tail -n1 "$OUT/mxu-$kind.out") (exit $rc)"
 done
 MACHINE_YML="$OUT/machine-mxu2.yml" refused array "tpu: vmatmul: array 2, and the machine has 2 (tpu_mxu_units)"
+
+echo "-- the cross-lane units, tpu_xlu_units: 2"
+on_model xlu_units -- xlu_units; rc=$?
+if [ "$rc" = 0 ] && grep -Fxq "xlu_units: all pass" "$OUT/xlu_units.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  a fold closed at its push on xlu0 and on xlu1 (xlu_push_reduce's field [3] and [4]), popped from each unit (rs2), xlu1 first: $(tail -n1 "$OUT/xlu_units.out") (exit $rc)"
 
 exit $failed

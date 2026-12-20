@@ -221,6 +221,9 @@ k_unpack_b11:
     cross_fold k_cross_fold_max_16, 0, 16, m4
     cross_fold k_cross_fold_min_16, 2, 16, m4
     cross_fold k_cross_fold_sum_16, 1, 16, m4
+# [4] of the field: the push closes its tile.
+    cross_fold k_cross_fold_max_last, 16-32
+    cross_fold k_cross_fold_sum_last, 17-32
 
     .section .rodata
     .p2align 3

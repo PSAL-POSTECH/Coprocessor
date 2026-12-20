@@ -8,13 +8,14 @@
 // more slots than its result has left is a fault, as is one whose pattern cannot walk its tile.
 //
 // A machine may hold several of these, each its own unit: constructed with a unit number u, it
-// takes only the pushes whose rd[3:0] is u and the pops whose rs2 is u (and, unit 0 alone,
-// xlu_set_pattern and xlu_push_reduce, whose forms have no field for it); constructed with none, it
-// takes every push and pop, as before units were numbered. Numbered ones read tpu_xlu_units, the
-// XLUs the machine has: a unit numbered past it fails whatever reaches it. The pattern entries are
-// counted on both hosts, so the fault (exit INVALID_XLU_PATTERN) comes on gem5 too, where the pop
-// waited for good before. Every latency, queue and rate is the machine description's: a key it
-// leaves out is refused at configure.
+// takes only the pushes whose rd[3:0] is u, the pops whose rs2 is u, the xlu_push_reduce whose
+// field's [3] is u (units 0 and 1; its rd is a register, so the field's [4] closes its tile, as the
+// v6e folds on xlu0 and xlu1), and unit 0 alone xlu_set_pattern, whose form has no field for it;
+// constructed with none, it takes every push and pop, as before units were numbered. Numbered
+// ones read tpu_xlu_units, the XLUs the machine has: a unit numbered past it fails whatever
+// reaches it. The pattern entries are counted on both hosts, so the fault (exit
+// INVALID_XLU_PATTERN) comes on gem5 too, where the pop waited for good before. Every latency,
+// queue and rate is the machine description's: a key it leaves out is refused at configure.
 #ifndef TPU_XLU_HPP
 #define TPU_XLU_HPP
 
@@ -160,9 +161,13 @@ class Xlu : public cp::Unit {
     const uint32_t u = static_cast<uint32_t>(unit);
     register_insn({XLU_PUSH.match | u << 7, XLU_PUSH.mask | UNIT_RD, PUSHES[u]});
     register_insn({XLU_POP.match | u << 20, XLU_POP.mask | UNIT_RS2, POPS[u]});
+    static constexpr const char *FOLDS_OF[2] = {"xlu_push_reduce", "xlu1_push_reduce"};
+    if (u < 2) {
+      register_insn({XLU_PUSH_REDUCE.match | u << FOLD_UNIT_BIT,
+                     XLU_PUSH_REDUCE.mask | 1u << FOLD_UNIT_BIT, FOLDS_OF[u]});
+    }
     if (u == 0) {
       register_insn(XLU_SET_PATTERN);
-      register_insn(XLU_PUSH_REDUCE);
     }
   }
 
@@ -348,6 +353,8 @@ class Xlu : public cp::Unit {
   static constexpr uint32_t UNIT_RD = 0xF << 7;
   static constexpr uint32_t UNIT_RS2 = 0x1F << 20;
   static constexpr uint32_t LAST_RD = 0x10;
+  // xlu_push_reduce's field (19:15): [2:0] the fold, [3] its unit (0 or 1), [4] it closes its tile.
+  static constexpr uint32_t FOLD_KIND = 0x7, FOLD_LAST = 0x10, FOLD_UNIT_BIT = 18;
 
   static bool is(const Insn &in, const cp::Encoding &e) { return (in.bits & e.mask) == e.match; }
 
@@ -355,9 +362,12 @@ class Xlu : public cp::Unit {
   // the after's pattern.
   static bool loads(const Insn &in) { return is(in, XLU_PUSH) && cp::rs1(in) >> 3 == LOAD; }
 
-  // A push that closes its tile: rd[4] of xlu_push (xlu_push_reduce's rd is a register; its tiles
-  // close at a pop).
-  static bool last(const Insn &in) { return is(in, XLU_PUSH) && cp::rd(in) & LAST_RD; }
+  // A push that closes its tile: rd[4] of xlu_push, or the field's [4] of xlu_push_reduce (whose rd
+  // is a register); a tile no push closes closes at a pop.
+  static bool last(const Insn &in) {
+    return (is(in, XLU_PUSH) && cp::rd(in) & LAST_RD) ||
+           (is(in, XLU_PUSH_REDUCE) && cp::rs1(in) & FOLD_LAST);
+  }
 
   uint64_t slots(const Box &box) const {
     return !box.elements ? 0 : !box.fold && box.operation & EXCHANGE ? lanes_ : box.elements;
@@ -400,7 +410,7 @@ class Xlu : public cp::Unit {
 
   // Why the unit has no form of the instruction's fields, or "".
   std::string check_fields(const Insn &in) const {
-    const uint32_t field = cp::rs1(in);
+    const uint32_t field = is(in, XLU_PUSH_REDUCE) ? cp::rs1(in) & FOLD_KIND : cp::rs1(in);
     const uint32_t bits = in.sew_bits;
     if (bits > 32) {
       return message("xlu: elements of %u bits; the unit takes 8, 16 and 32", bits);
@@ -430,7 +440,7 @@ class Xlu : public cp::Unit {
   // one result holds.
   std::string check_fit(const Insn &in) const {
     const bool fold = is(in, XLU_PUSH_REDUCE);
-    const uint32_t kind = fold ? cp::rs1(in) + 1 : 0;
+    const uint32_t kind = fold ? (cp::rs1(in) & FOLD_KIND) + 1 : 0;
     if (box_.elements && (box_.fold != kind || (fold && box_.fold_bits != in.sew_bits))) {
       return message(
           "xlu push: a tile of one kind takes a push of another (fold %u, or another width)", kind);
@@ -485,7 +495,7 @@ class Xlu : public cp::Unit {
       box_.moves = !fold && !(field & EXCHANGE);
     }
     if (fold) {
-      box_.fold = field + 1;
+      box_.fold = (field & FOLD_KIND) + 1;
       box_.fold_bits = in.sew_bits;
     } else {
       box_.operation = field;
