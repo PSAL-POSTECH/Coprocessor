@@ -54,6 +54,7 @@ refused weights "tpu: vmatmul: no weight was pushed before it"
 refused latch "tpu: vmatmul: no weights were latched before it, and it does not latch"
 refused depth "tpu: vmatpush: field 3 names no half of the depth: [4:3] is 1 or 2"
 refused push3 "tpu: vmatpush: [4:3] 3 is the v6e's vmatpush3, which is not modelled"
+refused lower-upper "tpu: vpop: 2 rows asked of the upper half, 0 computed"
 refused prep-weights "cp: vmatprep waits, and nothing in its unit moves any more"
 refused prep-inputs "cp: vmatprep waits, and nothing in its unit moves any more"
 refused words "tpu: vmatpush: its elements are words of 32 bits, not of 16"
@@ -71,6 +72,10 @@ refused pop-int32 "tpu: vpop: format 1 writes int32, and its row 0 is of float i
 refused pop-format "tpu: vpop: a result is a single or an int32 (format 0 or 1), and format 2 of 32 bits was asked"
 refused int8-weights "tpu: vmatmul: inputs of int8, and the weights it computes with are not int8"
 refused held-kind "tpu: vmatmul: words of E4M3, and the vmatprep before it held int8"
+
+on_model mxu-lower -- mxu lower; rc=$?
+if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  products whose outputs go to the lower half's queue alone (a vmatmul's [3]), three of eight rows, only the lower halves popped: $(tail -n1 "$OUT/mxu-lower.out") (exit $rc)"
 
 on_model mxu-e4m3 -- mxu e4m3; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi

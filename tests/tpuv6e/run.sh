@@ -37,7 +37,7 @@ commits() {
 # unit_stat <run> <group> <counter>: the value of cp.<group>.<counter> in the run's one dump
 unit_stat() { awk -v want=".cp.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
 
-for program in mxu mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu xlu_units ../tpu/loads; do
+for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu xlu_units ../tpu/loads; do
   rv_program "$HERE/$program.S" "$BUILD/tpuv6e-${program##*/}" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 
@@ -70,6 +70,10 @@ report "TPUV6E_MXU rows $(unit_stat mxu TPUV6E_MXU rows), rows_in_flight $(unit_
 machine_with "$HERE/mxu.yml" 'tpu_mxu_queue_entries: 16' > "$BUILD/tpuv6e-mxu-16.yml"
 # 128 lanes: the v6e machine, examples/tpuv6e/machine.yml.
 machine_with "$REPO/examples/tpuv6e/machine.yml" > "$BUILD/tpuv6e-128.yml"
+on_gem5 mxu_lower mxu_lower "$HERE/mxu.yml"
+report "exit ${rc[mxu_lower]}, pops $(lines mxu_lower "commit vpop:")" "exit 0, pops 6" \
+  "three products of eight rows whose outputs go to the lower half's queue alone (a vmatmul's [3]), queues of 8: only the lower halves are popped, and every product leaves the line"
+
 echo "-- matrix unit, 4 lanes, queues of 16: words of four int8 rows, tpu_mxu_int8_macs_per_pe 2 (the v6e's) and 1"
 on_gem5 mxu_int8 mxu_int8 "$BUILD/tpuv6e-mxu-16.yml"
 report "exit ${rc[mxu_int8]}, TPUV6E_MXU rows $(unit_stat mxu_int8 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_int8 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8 TPUV6E_MXU active_cycles)" \

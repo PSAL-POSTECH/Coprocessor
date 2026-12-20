@@ -9,7 +9,9 @@
 // vpop takes (0 lower, 1 upper);
 // [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper), of the columns a transposed one
 // (a vmatpush's [2], the v6e's vmatpush.xpose: a lane is a depth and a register's rows are columns). A vpop's [3]: each row is its
-// array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. Format 1: four int8 a
+// array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. A vmatmul's [3]: its rows' outputs go to
+// the lower half's queue alone, as the v6e pops only the lower half of a product no wider than the lanes; no vpop
+// takes an upper half of them. Format 1: four int8 a
 // word, summed as int32, which a vpop of format 1 writes. sf.vc.iv's rd: [3:0] the array, [4] the
 // 8-bit float of format 2 is E5M2 (else E4M3). Rows that enter the line together: a word of four
 // rows at most. The encodings are funct6, vm and funct3 of custom-2: sf.vc.iv 0, 1 and 2, and
@@ -67,6 +69,7 @@ class Mxu : public cp::Unit {
   static constexpr uint32_t XPOSE     = 0x4;
   static constexpr uint32_t DEPTH     = 0x18;
   static constexpr uint32_t ADD       = 0x8;
+  static constexpr uint32_t LOWER     = 0x8;
   static constexpr uint32_t INT8      = 1;
   static constexpr uint32_t FP8       = 2;
   static constexpr uint32_t ARRAY     = 0xF;
@@ -259,17 +262,20 @@ class Mxu : public cp::Unit {
     }
   };
 
-  // A row in an input queue: its outputs, and on the first row of an entry the rows that enter the
-  // line with it.
+  // A row in an input queue: its outputs, on the first row of an entry the rows that enter the line
+  // with it, and whether its outputs go to the lower half's queue alone (a vmatmul's LOWER).
   struct Input {
     uint32_t word;
     Out      out;
+    bool     lower = false;
   };
 
-  // An entry of a line: rows entered and left together.
+  // An entry of a line: rows entered and left together, and whether they leave to the lower queue
+  // alone.
   struct Word {
     uint32_t rows;
     Out      out[LINE_ROWS];
+    bool     lower = false;
   };
 
   // One array: its issue slots, one instruction a cycle each; its queues and line, named
@@ -309,12 +315,12 @@ class Mxu : public cp::Unit {
     // an entry. Returns the rows in the line.
     uint64_t flow(cp::Port &entry, Counter &rows_in, uint32_t counted) {
       if (pipeline.length()) {
-        const uint32_t rows = pipeline.front().rows;
-        if (output.available() >= rows && (!output_upper || output_upper->available() >= rows)) {
+        const uint32_t rows  = pipeline.front().rows;
+        const bool     upper = output_upper && !pipeline.front().lower;
+        if (output.available() >= rows && (!upper || output_upper->available() >= rows)) {
           Word w = pipeline.pop();
           for (uint32_t k = 0; k < rows; k++) {
-            if ((output_upper && !output_upper->push(w.out[k])) ||
-                !output.push(std::move(w.out[k]))) {
+            if ((upper && !output_upper->push(w.out[k])) || !output.push(std::move(w.out[k]))) {
               std::abort();
             }
           }
@@ -323,7 +329,7 @@ class Mxu : public cp::Unit {
       }
 
       if (input.length() && pipeline.available() && entry.utilize(input.front().word)) {
-        Word w{input.front().word, {}};
+        Word w{input.front().word, {}, input.front().lower};
         for (uint32_t k = 0; k < w.rows; k++) {
           w.out[k] = input.pop().out;
         }
@@ -502,6 +508,10 @@ class Mxu : public cp::Unit {
 
     const bool int8  = format == INT8;
     const bool latch = field & LATCH;
+    if ((field & LOWER) && registers_ < 2) {
+      return no(why,
+                "vmatmul: [3] keeps its outputs from the upper half, which an array of lanes x lanes has not");
+    }
     if (latch && !s.pushed) {
       return no(why, "vmatmul: no weight was pushed before it");
     }
@@ -703,7 +713,8 @@ class Mxu : public cp::Unit {
     }
     for (uint64_t row = 0; row < rows; row++) {
       Input in{row % word ? 0 : word,
-               {(field & FORMAT) == INT8, batch, batch ? row * batch->width : 0}};
+               {(field & FORMAT) == INT8, batch, batch ? row * batch->width : 0},
+               (field & LOWER) != 0};
       if (!a.input.push(std::move(in))) {
         std::abort();
       }

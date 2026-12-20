@@ -27,7 +27,7 @@ static kernel_with *const pops[] = {k_mxu_pop_32, k_mxu_pop_32_a1, k_mxu_pop_32}
 #define WIDTH (2 * LANES)
 #define SLAB 2u
 enum { SINGLE = 0, INT8 = 1, E4M3 = 2, BF16 = 3, E5M2 = 6, INPUTS = 4, UPPER = 4, LATCH = 4, XPOSE = 4, PUSH1 = 8,
-       PUSH2 = 16, ADDED = 8 };
+       PUSH2 = 16, ADDED = 8, LOWER = 8 };
 
 // A float that a bfloat16 holds, of exponent 2^-30 to 2^30: every product of two is exact.
 static float value(void) {
@@ -145,10 +145,30 @@ static unsigned check_as(float (*a)[WIDTH], unsigned from, unsigned rows, unsign
 }
 static unsigned check(float (*a)[WIDTH], unsigned from, unsigned rows) { return check_as(a, from, rows, BF16); }
 
+// A product of bfloat16 whose outputs went to the lower half's queue alone (a vmatmul's [3]): its lower half popped,
+// against the formula.
+static unsigned check_lower(float (*a)[WIDTH], unsigned rows) {
+  unsigned wrong = 0;
+  if (k_vpop(0, spad(0, OUT), rows, 0, 0) != rows) puts("a vpop did not take every row");
+  for (unsigned lane = 0; lane < LANES; lane++)
+    for (unsigned row = 0; row < rows; row++) {
+      float want = 0;
+      for (unsigned k = 0; k < WIDTH; k++) want += a[row][k] * active[array_on][k][lane];
+      const float got = *(float *)spad(lane, OUT + 4 * row);
+      if (memcmp(&got, &want, sizeof got)) wrong++;
+    }
+  checked += LANES * rows;
+  return wrong;
+}
+
 static int refused(const char *which) {
   static float one[2][WIDTH];
   if (!strcmp(which, "pop")) {              // a vpop of what was never computed
     k_vpop(0, spad(0, OUT), 1, UPPER, 0);
+  } else if (!strcmp(which, "lower-upper")) {  // the upper half of a product whose outputs went to the lower alone
+    operand(k_vmatpush, one, 2, BF16, 0, PUSH1);
+    operand(k_vmatmul, one, 2, BF16, INPUTS, LATCH | LOWER);
+    k_vpop(0, spad(0, OUT), 2, UPPER, 0);
   } else if (!strcmp(which, "matmul")) {    // a vmatmul with no vmatprep before it
     k_vmatmul(spad(0, IN), 0, 1, BF16, 0);
   } else if (!strcmp(which, "push")) {      // a vmatpush after the vmatprep of an input
@@ -227,6 +247,26 @@ static void push_xpose(float (*w)[WIDTH], unsigned first, unsigned count, unsign
 }
 // A tile pushed transposed, each half of the columns a slab at a time from its last, then latched and popped; then the
 // same tile pushed as rows: both hold it alike.
+// Products whose outputs go to the lower half's queue alone, three of eight rows on queues the machine sizes, only their
+// lower halves popped: each as the formula says.
+static int lower(void) {
+  enum { M = 8 };
+  static float a[M][WIDTH], w[WIDTH][WIDTH];
+  unsigned wrong = 0;
+  for (unsigned k = 0; k < WIDTH; k++)
+    for (unsigned column = 0; column < WIDTH; column++) w[k][column] = value();
+  push_half(w, BF16, PUSH1);
+  push_half(w, BF16, PUSH2);
+  for (unsigned n = 0; n < 3; n++) {
+    for (unsigned row = 0; row < M; row++)
+      for (unsigned k = 0; k < WIDTH; k++) a[row][k] = value();
+    matmul(a, M, BF16, (n == 0 ? LATCH : 0) | LOWER);
+    wrong += check_lower(a, M);
+  }
+  printf("mxu lower: %u of %u elements as the formula says\n", checked - wrong, checked);
+  return wrong != 0;
+}
+
 static int xpose(void) {
   enum { M = 8 };
   static float a[M][WIDTH], w[WIDTH][WIDTH];
@@ -402,6 +442,7 @@ int main(int argc, char **argv) {
   if (argc == 2 && !strcmp(argv[1], "e4m3")) return fp8(E4M3);
   if (argc == 2 && !strcmp(argv[1], "e5m2")) return array_on = 2, fp8(E5M2);
   if (argc == 2 && !strcmp(argv[1], "xpose")) return xpose();
+  if (argc == 2 && !strcmp(argv[1], "lower")) return lower();
   if (argc == 2) return refused(argv[1]);
   enum { M = 16 };
   static float a[M][WIDTH], low[M][WIDTH], b[3][WIDTH][WIDTH], slab[SLAB][WIDTH];
