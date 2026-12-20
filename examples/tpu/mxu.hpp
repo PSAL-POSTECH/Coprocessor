@@ -7,7 +7,8 @@
 // and faults), and what a vpop writes (0 singles, 1 int32); [2] which operand a vmatprep is for (0
 // weights, 1 inputs), whether a vmatmul latches the staged weights, or which half of the columns a
 // vpop takes (0 lower, 1 upper);
-// [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper). A vpop's [3]: each row is its
+// [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper), of the columns a transposed one
+// (a vmatpush's [2], the v6e's vmatpush.xpose: a lane is a depth and a register's rows are columns). A vpop's [3]: each row is its
 // array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. Format 1: four int8 a
 // word, summed as int32, which a vpop of format 1 writes. sf.vc.iv's rd: [3:0] the array, [4] the
 // 8-bit float of format 2 is E5M2 (else E4M3). Rows that enter the line together: a word of four
@@ -63,6 +64,7 @@ class Mxu : public cp::Unit {
   static constexpr uint32_t FORMAT    = 0x3;
   static constexpr uint32_t SECOND    = 0x4;
   static constexpr uint32_t LATCH     = 0x4;
+  static constexpr uint32_t XPOSE     = 0x4;
   static constexpr uint32_t DEPTH     = 0x18;
   static constexpr uint32_t ADD       = 0x8;
   static constexpr uint32_t INT8      = 1;
@@ -621,7 +623,8 @@ class Mxu : public cp::Unit {
 
   // vmatpush stages a weight per row in every column in one half of the depth: what it held moves
   // down as many depths, past its last is gone, and the rows take its top in their order. Nothing
-  // enters the array.
+  // enters the array. A transposed one (XPOSE) stages a column per row at every depth in one half of
+  // the columns, which moves the same way.
   void push(const Insn &insn, Array &a) {
     if (functional()) {
       stage(ctx(), insn, a.values, (cp::rs1(insn) & DEPTH) >> 3);
@@ -643,6 +646,10 @@ class Mxu : public cp::Unit {
       v.staged.assign(size_t{width} * width, 0.0f);
       v.width = width;
     }
+    if (cp::rs1(insn) & XPOSE) {
+      stage_transposed(ctx, insn, v, top, rows, kept);
+      return;
+    }
     float *block = v.staged.data() + top * width;
     if (rows < lanes) {
       std::memmove(block + rows * width, block, (lanes - rows) * width * sizeof(float));
@@ -653,6 +660,30 @@ class Mxu : public cp::Unit {
     if (registers_ > 1) {
       for (size_t row = 0; row < kept; row++) {
         std::copy_n(&v.upper[WEIGHTS][row * lanes], lanes, block + row * width + lanes);
+      }
+    }
+  }
+
+  // The values of a transposed push: lane l's rows are columns top.. at depth l, the vmatprep's
+  // upper half the depths past the lanes; the half's older columns move along by the rows.
+  void stage_transposed(const cp::ExecContext &ctx, const Insn &insn, Values &v, size_t top,
+                        size_t rows, size_t kept) const {
+    const uint32_t lanes = ctx.num_lanes();
+    const uint32_t width = registers_ * lanes;
+    for (uint32_t depth = 0; depth < width; depth++) {
+      float *line = v.staged.data() + size_t{depth} * width + top;
+      if (rows < lanes) {
+        std::memmove(line + rows, line, (lanes - rows) * sizeof(float));
+      }
+    }
+    for (uint32_t lane = 0; lane < lanes; lane++) {
+      gather(ctx, insn, lane, v.staged.data() + size_t{lane} * width + top, 1, kept);
+    }
+    if (registers_ > 1) {
+      for (size_t row = 0; row < kept; row++) {
+        for (uint32_t lane = 0; lane < lanes; lane++) {
+          v.staged[size_t{lanes + lane} * width + top + row] = v.upper[WEIGHTS][row * lanes + lane];
+        }
       }
     }
   }

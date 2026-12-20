@@ -61,6 +61,9 @@ refused pop-add "tpu: vpop: [3] adds array 1's rows, and the machine has 1 (tpu_
 on_model mxu-int8 -- mxu int8; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  words of four int8 rows (format 1), a tile pushed four rows at a time and latched, a tile LANES deep, a tile pushed under vmatmuls that compute with the one before, popped as int32 (format 1), bit for bit: $(tail -n1 "$OUT/mxu-int8.out") (exit $rc)"
+on_model mxu-xpose -- mxu xpose; rc=$?
+if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  weights pushed transposed ([2] of a vmatpush, the v6e's vmatpush.xpose), a lane a depth and a register's rows columns, each half of the columns a slab at a time, against the formula and the same tile pushed as rows: $(tail -n1 "$OUT/mxu-xpose.out") (exit $rc)"
 refused pop-singles "tpu: vpop: format 0 writes singles, and its row 0 is of int8 inputs"
 refused pop-int32 "tpu: vpop: format 1 writes int32, and its row 0 is of float inputs"
 refused pop-format "tpu: vpop: a result is a single or an int32 (format 0 or 1), and format 2 of 32 bits was asked"
