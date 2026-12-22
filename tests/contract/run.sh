@@ -36,7 +36,7 @@ for name in unowned pair forty queue speculated waited asleep vstart frm status;
   options=(); [ $name = status ] && options=(-nostdlib -Wl,-N,-Ttext=0x80000000,--no-warn-rwx-segments)
   rv_program "$HERE/$name.S" "$BUILD/$name" "${options[@]}" || { echo "FAIL  $name.S does not build"; exit 2; }
 done
-MACHINE='vpu_num_lanes: 4\nvpu_spad_size_kb_per_lane: 128\nvpu_spad_base_vaddr: 0xD0000000\nvpu_vector_length_bits: 256\nisa: rv64gcv_zfh_zvfh_zvfbfmin_zvfp8\n'
+MACHINE='vpu_num_lanes: 4\nvpu_spad_size_kb_per_lane: 128\nvpu_spad_base_vaddr: 0xD0000000\nvpu_vector_length_bits: 256\nisa: rv64gcv_zfh_zvfh_zvfbfmin_zvfofp8min\n'
 printf "$MACHINE" > "$BUILD/machine.yml"
 printf "${MACHINE}latency: 8 cycles\n" > "$BUILD/malformed.yml"
 printf -- '- plain: 8\n' > "$BUILD/not_a_mapping.yml"
