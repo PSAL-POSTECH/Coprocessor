@@ -21,7 +21,5 @@ tpu_mxu_queue_entries: 256
 tpu_mxu_units: 1
 tpu_mxu_registers: 2
 tpu_mxu_issue_slots: 2
-tpu_mxu_word_a_cycle: 1
-tpu_mxu_int8_macs_per_pe: 2
-tpu_mxu_fp8_rows_a_cycle: 4
+tpu_mxu_macs_per_pe: {bf16: 1, int8: 2, fp8: 1}
 tpu_mxu_delay_cycles: 15

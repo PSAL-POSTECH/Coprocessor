@@ -77,19 +77,19 @@ report "exit ${rc[mxu_rate-16]}, $(issues mxu_rate-16 | cut -d' ' -f1-2); commit
 on_gem5 mxu_int8 mxu_int8 "$BUILD/tpuv3-mxu-16.yml"
 report "exit ${rc[mxu_int8]}, TPUV3_MXU rows $(unit_stat mxu_int8 TPUV3_MXU rows), rows_in_flight $(unit_stat mxu_int8 TPUV3_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8 TPUV3_MXU active_cycles)" \
   "exit 0, TPUV3_MXU rows 16, rows_in_flight 112, active_cycles 22" \
-  "queues of 16, mxu.S's four words as int8: sixteen rows enter one a cycle (tpu_mxu_int8_macs_per_pe 1, the v3's), the rate of mxu.S's eight bfloat16 rows, so the line is busy 16 + 7 - 1 cycles"
+  "queues of 16, mxu.S's four words as int8: sixteen rows enter one a cycle (tpu_mxu_macs_per_pe int8 1, the v3's), the rate of mxu.S's eight bfloat16 rows, so the line is busy 16 + 7 - 1 cycles"
 
 on_gem5 lanes-128 mxu "$BUILD/tpuv3-128.yml"
 report "exit ${rc[lanes-128]}, $(issues lanes-128); commits $(commits lanes-128)" "exit 0, vmatmul:0:0/0 vpop:1:0/0 vpop:0:0/0; commits vmatpush:1 vmatmul:2 vpop:261 vpop:265" \
   "128 lanes: an array of 128 x 128, so 255 slots; the pops are accepted at once, and the first commits 261 cycles after its issue (4 rows + 255 slots + a cycle at each queue), the next 4 later"
 
-echo "-- tpu_mxu_registers: 1, an array of lanes x lanes, on libtpuv6e.so's machine (a word a cycle, two MXU slots)"
-machine_with "$V6E" 'tpu_mxu_registers: 1' 'tpu_mxu_delay_cycles: 7' > "$BUILD/tpuv3-registers-1-4.yml"
+echo "-- tpu_mxu_registers: 1, an array of lanes x lanes, on libtpuv6e.so's machine (tpu_mxu_macs_per_pe bf16 2: two rows a cycle, two MXU slots)"
+machine_with "$V6E" 'tpu_mxu_registers: 1' 'tpu_mxu_macs_per_pe: {bf16: 2, int8: 2, fp8: 1}' 'tpu_mxu_delay_cycles: 7' > "$BUILD/tpuv3-registers-1-4.yml"
 on_gem5 tpuv6e-registers-1-4 mxu "$BUILD/tpuv3-registers-1-4.yml" "$BUILD/libtpuv6e.so"
 report "exit ${rc[tpuv6e-registers-1-4]}, $(issues tpuv6e-registers-1-4); commits $(commits tpuv6e-registers-1-4); TPUV6E_MXU rows_in_flight $(unit_stat tpuv6e-registers-1-4 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat tpuv6e-registers-1-4 TPUV6E_MXU active_cycles)" \
   "exit 0, vmatmul:0:0/0 vpop:1:8/0 vpop:0:8/0; commits vmatpush:1 vmatmul:1 vpop:10 vpop:12; TPUV6E_MXU rows_in_flight 56, active_cycles 10" \
   "libtpuv6e.so on 4 lanes, one register an operand: an array of 4 x 4, 7 slots, a word a cycle in two slots: the vmatmul is carried out beside the vmatpush, the pops are accepted with its 8 rows already queued, and the first commits 10 cycles after its issue (2 words + 7 slots + a cycle at each queue), the next 2 later"
-machine_with "$V6E" 'vpu_num_lanes: 128' 'tpu_mxu_queue_entries: 256' 'tpu_mxu_registers: 1' \
+machine_with "$V6E" 'vpu_num_lanes: 128' 'tpu_mxu_queue_entries: 256' 'tpu_mxu_registers: 1' 'tpu_mxu_macs_per_pe: {bf16: 2, int8: 2, fp8: 1}' \
   'tpu_mxu_delay_cycles: 255' 'tpu_xlu_bytes_per_cycle: 512' > "$BUILD/tpuv3-registers-1-128.yml"
 on_gem5 tpuv6e-registers-1-128 mxu "$BUILD/tpuv3-registers-1-128.yml" "$BUILD/libtpuv6e.so"
 report "exit ${rc[tpuv6e-registers-1-128]}, $(issues tpuv6e-registers-1-128); commits $(commits tpuv6e-registers-1-128)" "exit 0, vmatmul:0:0/0 vpop:1:8/0 vpop:0:8/0; commits vmatpush:1 vmatmul:1 vpop:258 vpop:260" \
@@ -100,8 +100,8 @@ report "exit ${rc[lanes-8]}, $(issues lanes-8); commits $(commits lanes-8)" \
   "exit 0, vmatmul:0:0/0 vpop:1:0/0 vpop:0:0/0; commits vmatpush:1 vmatmul:2 vpop:21 vpop:25" \
   "libtpuv3.so on 8 lanes: an array of 8 x 8, 15 slots: the first pop commits 21 cycles after its issue (4 rows + 15 slots + a cycle at each queue), the next 4 later"
 
-echo "-- tpu_mxu_registers, tpu_mxu_issue_slots, tpu_mxu_word_a_cycle: the matrix unit's shape is the machine's"
-machine_with "$V6E" 'tpu_mxu_registers: 1' 'tpu_mxu_issue_slots: 1' 'tpu_mxu_word_a_cycle: 0' 'tpu_mxu_delay_cycles: 7' \
+echo "-- tpu_mxu_registers, tpu_mxu_issue_slots, tpu_mxu_macs_per_pe: the matrix unit's shape is the machine's"
+machine_with "$V6E" 'tpu_mxu_registers: 1' 'tpu_mxu_issue_slots: 1' 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 1}' 'tpu_mxu_delay_cycles: 7' \
   > "$BUILD/tpuv3-shape.yml"
 on_gem5 tpuv6e-shape-mxu mxu "$BUILD/tpuv3-shape.yml" "$BUILD/libtpuv6e.so"
 on_gem5 tpuv6e-shape-rate mxu_rate "$BUILD/tpuv3-shape.yml" "$BUILD/libtpuv6e.so"
@@ -109,7 +109,7 @@ same=$(cmp -s <(grep '^\[cp\]' "$BUILD/tpuv3-mxu.gem5.log") <(grep '^\[cp\]' "$B
   cmp -s <(grep '^\[cp\]' "$BUILD/tpuv3-mxu_rate.gem5.log") <(grep '^\[cp\]' "$BUILD/tpuv3-tpuv6e-shape-rate.gem5.log") && echo same || echo different)
 report "exit ${rc[tpuv6e-shape-mxu]} and ${rc[tpuv6e-shape-rate]}, traces $same" "exit 0 and 0, traces same" \
   "libtpuv6e.so with the v3's shape as keys (registers 1, issue slots 1, a row a cycle): mxu.S and mxu_rate.S as libtpuv3.so runs them"
-for bad in 'tpu_mxu_registers: 3' 'tpu_mxu_word_a_cycle: 2' 'tpu_mxu_issue_slots: 0'; do
+for bad in 'tpu_mxu_registers: 3' 'tpu_mxu_issue_slots: 0'; do
   mapfile -t lines <<< "$bad"
   machine_with "$V6E" "${lines[@]}" > "$BUILD/tpuv3-shape-bad.yml"
   on_gem5 shape-bad mxu "$BUILD/tpuv3-shape-bad.yml" "$BUILD/libtpuv6e.so"

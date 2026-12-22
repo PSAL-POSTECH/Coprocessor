@@ -21,15 +21,15 @@ registers an operand is an upper half, brought by `vmatprep` and held, and a low
 
 The shapes the tests' machines state:
 
-| | `tpu_mxu_registers` | `tpu_mxu_issue_slots` | `tpu_mxu_word_a_cycle` | `tpu_mxu_int8_macs_per_pe` |
-|---|---|---|---|---|
-| v3 | 1 | 1 | 0 | 1 |
-| v6e | 2 | 2 | 1 | 2 |
+| | `tpu_mxu_registers` | `tpu_mxu_issue_slots` | `tpu_mxu_macs_per_pe` bf16 | int8 | fp8 |
+|---|---|---|---|---|---|
+| v3 | 1 | 1 | 1 | 1 | none |
+| v6e | 2 | 2 | 1 | 2 | 1 |
 
 The v3's issue slots and int8 rate are placeholders (no source gives the v3 either; `examples/tpuv3/tpuv3.cc`). The
 v3's second MXU is TOGSim's array split, so its `tpu_mxu_units` is 1.
 
-Keys (`examples/tpu/mxu.hpp`). Each is required: a
+Keys (`examples/tpu/mxu.hpp`). Each is required but the members of `tpu_mxu_macs_per_pe`: a
 machine description that leaves one out is refused at `configure` ("is required", `examples/required.hpp`). Each outside
 its range is a `ParamError`:
 
@@ -40,9 +40,7 @@ its range is a `ParamError`:
 | `tpu_mxu_units` | 1 to 16, the arrays `rd[3:0]` can name |
 | `tpu_mxu_registers` | 1 or 2; 1 makes the array lanes x lanes |
 | `tpu_mxu_issue_slots` | at least 1 |
-| `tpu_mxu_word_a_cycle` | 0 a row a cycle, 1 a word a cycle |
-| `tpu_mxu_int8_macs_per_pe` | 1 or 2 |
-| `tpu_mxu_fp8_rows_a_cycle` | 2 or 4: 8-bit float rows a cycle under `tpu_mxu_word_a_cycle` |
+| `tpu_mxu_macs_per_pe` (`.bf16`, `.int8`, `.fp8`) | a mapping, `{bf16: 1, int8: 2, fp8: 1}`; its members are optional; multiply-accumulates a processing element does a cycle on that operand format, with `tpu_mxu_registers` times it 1 to 4 rows a cycle; a format not in the mapping is refused (`%s: tpu_mxu_macs_per_pe has no <format>, ...`) |
 | `tpu_mxu_delay_cycles` | line length, at least 1; a systolic array's is `2 x registers x lanes - 1` |
 
 ### Instructions
@@ -101,7 +99,7 @@ First `can_start()` runs the checks below. A failed check with a reason is a fau
   array.
 - **`vmatmul`.** Takes an `issue` slot and the array's `input_issue`, waits until `input.available() >= vl x rows_in_word`,
   puts all its rows in the input queue, the first of each entry tagged with the entry's rows (`rows_a_cycle`):
-  a word under `tpu_mxu_word_a_cycle`, else one row; int8 `tpu_mxu_int8_macs_per_pe` times a 16-bit entry, 8-bit floats `tpu_mxu_fp8_rows_a_cycle` a cycle. Completes in the
+  `tpu_mxu_registers` times the format's `tpu_mxu_macs_per_pe` member. Completes in the
   cycle. Spike makes the outputs of all its rows when it is carried out, after the latch.
 
 Checks, in order (`can_start()`):
@@ -151,7 +149,7 @@ counts `cp.committed.vmatprep`, `vmatpush`, `vmatmul`, `vpop` (`include/cp/insta
 
 | counter | capacity | counts |
 |---|---|---|
-| `rows` | `(tpu_mxu_word_a_cycle ? 2 : 1) x arrays` | rows entering the lines, a word counted as at most 2 |
+| `rows` | `tpu_mxu_registers x arrays` | rows entering the lines, an entry counted as at most `tpu_mxu_registers` |
 | `rows_in_flight` | none | rows in the lines, summed over cycles; each adds `delay` |
 | `active_cycles` | none | cycles some line holds a row |
 
@@ -162,7 +160,8 @@ Rows over capacity is the number of cycles the lines took entries, whatever the 
 | v3 `mxu.S`, 4 lanes | 8 / 56 / 14 (`tests/tpuv3/run.sh`) |
 | v3 `mxu_int8.S`, queues of 16 | 16 / 112 / 22 |
 | v6e `mxu.S` | 8 / 120 / 18 (`tests/tpuv6e/run.sh`) |
-| v6e `mxu_int8.S`, `int8_macs` 2 and 1 | 8 / 240 / 18 and 16 / 240 / 22 |
+| v6e `mxu_int8.S`, `macs_per_pe` int8 2 and 1 | 8 / 240 / 18 and 16 / 240 / 22 |
+| v6e `mxu_fp8.S`, `macs_per_pe` fp8 1 and 2 | 16 / 240 / 22 and 8 / 240 / 18 |
 | v6e `mxu_arrays.S`, 2 arrays | 16 / 240 |
 
 The list and order are pinned by `tests/tpuv3/ports.cc` and `tests/tpuv6e/ports.cc`.

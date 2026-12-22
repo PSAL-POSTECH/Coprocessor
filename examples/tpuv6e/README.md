@@ -58,8 +58,7 @@ shape, as the tests' machines state it (`tests/tpuv6e/mxu.yml`):
 # two 16-bit rows a cycle, and four int8 rows.
 tpu_mxu_registers: 2
 tpu_mxu_issue_slots: 2
-tpu_mxu_word_a_cycle: 1
-tpu_mxu_int8_macs_per_pe: 2
+tpu_mxu_macs_per_pe: {bf16: 1, int8: 2, fp8: 1}
 ```
 
 The machine must state `tpu_xlu_units`, how many of the four XLUs it has (1 to
@@ -452,7 +451,7 @@ A `vmatmul` puts all its rows in its array's input queue at once, the first
 row of each word tagged with the word's rows (`mxu.hpp:302-312`). One **word**
 a cycle leaves the queue into the delay line, when the unit's input port,
 `TPUV6E_MXU.input`, has room for its rows: `2 x tpu_mxu_units` a cycle
-(`tpu_mxu_word_a_cycle`; `mxu.hpp:75`, `175-181`). So rows of 16 bits enter two a
+(`tpu_mxu_registers` times `tpu_mxu_macs_per_pe` bf16; `Array::flow`). So rows of 16 bits enter two a
 cycle. Each `vmatmul`'s rows enter at their own format's rate.
 
 After `tpu_mxu_delay_cycles` stages a word leaves the line into **both**
@@ -730,9 +729,9 @@ bool carry_out(const Insn &insn) {
   return true;
 }
 // vmatmul: one that latches first makes the staged weights the active; then its vl words of 2 or 4 rows enter the
-// input queue, each row's outputs made as it enters (output()), a word one entry under tpu_mxu_word_a_cycle.
+// input queue, each row's outputs made as it enters (output()), an entry's rows tpu_mxu_registers times its format's tpu_mxu_macs_per_pe member.
 void matmul(const Insn &insn, Array &a, uint64_t rows) {
-  const uint32_t field = cp::rs1(insn), word = word_a_cycle_ ? rows_in_word(field) : 1;
+  const uint32_t field = cp::rs1(insn), word = rows_a_cycle(field & FORMAT);
   const bool latch = field & LATCH;
   if (functional()) {
     if (latch) a.values.active = a.values.staged;
@@ -1005,14 +1004,15 @@ required", `examples/required.hpp`). The matrix unit's (`mxu.hpp`):
   ```
   src/cpu/minor/coprocessor_model.cc:174: fatal: <build>/libtpuv6e.so: tpuv6e: machine description: tpu_mxu_units: '33' is not a number of arrays an instruction's field of 5 bits can name: 1 to 32
   ```
-- **`tpu_mxu_registers`**, **`tpu_mxu_issue_slots`**, **`tpu_mxu_word_a_cycle`**,
-  **`tpu_mxu_int8_macs_per_pe`**, the v6e's 2, 2, 1, 2. The registers an operand
+- **`tpu_mxu_registers`**, **`tpu_mxu_issue_slots`**, **`tpu_mxu_macs_per_pe`**
+  (`bf16`, `int8`, `fp8`), the v6e's 2, 2, {1, 2, 1}. The registers an operand
   spans (1 or 2; with 1 the array is lanes x lanes, as in
   [`examples/tpuv3`](../tpuv3/README.md), and a `vmatprep`, a `vmatpush` to the
   second half and an upper `vpop` are faults), the instructions of
-  `vmatprep`, `vmatpush` and `vmatmul` a cycle (at least 1), whether a word of
-  two 16-bit rows enters a cycle (1) or a row (0), and an int8 row a cycle as
-  the work of one or two 16-bit rows; see
+  `vmatprep`, `vmatpush` and `vmatmul` a cycle (at least 1), the
+  multiply-accumulates a processing element does a cycle on each operand format
+  (rows a cycle: registers times it; int8 twice bfloat16, 8-bit floats at its
+  rate; a format not in the mapping is refused); see
   [`examples/tpuv3`](../tpuv3/README.md#the-models-source).
 
 The other units read the `tpu_sfu_*`, `tpu_misc_*` and `tpu_xlu_*` keys and the

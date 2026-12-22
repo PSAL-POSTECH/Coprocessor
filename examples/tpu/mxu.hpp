@@ -1,6 +1,7 @@
 // A TPU model's matrix unit: `tpu_mxu_units` arrays of tpu_mxu_registers x lanes each way, an
-// operand that many registers; tpu_mxu_issue_slots, tpu_mxu_word_a_cycle, tpu_mxu_int8_macs_per_pe
-// and tpu_mxu_fp8_rows_a_cycle set its issue slots and its rows a cycle. Every key is required. Each
+// operand that many registers; tpu_mxu_issue_slots sets its issue slots, and tpu_mxu_macs_per_pe, a mapping of bf16,
+// int8 and fp8 to the multiply-accumulates a processing element does a cycle for that format (its rows a cycle:
+// tpu_mxu_registers times them); a format not in the mapping is refused. The rest are required. Each
 // array: an input queue -> a line of tpu_mxu_delay_cycles -> one output queue per half of its
 // columns. The field at 19:15: [1:0] what
 // a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0, a single, is no operand format
@@ -16,7 +17,7 @@
 // 8-bit float of format 2 is E5M2 (else E4M3). Rows that enter the line together: a word of four
 // rows at most. The encodings are funct6, vm and funct3 of custom-2: sf.vc.iv 0, 1 and 2, and
 // sf.vc.v.i 2, as the tpu model's two arrays have them. The rows counter's rows an entry at most,
-// and each array's capacity: a 16-bit word's rows under tpu_mxu_word_a_cycle, else one. Rows over
+// and each array's capacity: tpu_mxu_registers, a 16-bit format's rows a cycle. Rows over
 // capacity is then the cycles a line took entries, whatever the format, a word of four 8-bit rows
 // counted as two. A vmatprep while its operand's half is held fails with no reason: it waits. A
 // vpop asking more rows than its idle array and queue hold faults. A failed check is a fault too.
@@ -117,33 +118,24 @@ class Mxu : public cp::Unit {
     }
 
     const uint64_t slots = required(config, SLOTS_KEY, "the MXU instructions issued a cycle");
-    const uint64_t word  = required(config, WORD_KEY, "0 (a row a cycle) or 1 (a word a cycle)");
     if (slots < 1 || slots > UINT32_MAX) {
       throw cp::ParamError(SLOTS_KEY, config.get(SLOTS_KEY),
                                  "is not a number of instructions a cycle");
     }
-    if (word > 1) {
-      throw cp::ParamError(WORD_KEY, config.get(WORD_KEY),
-                                 "is not 0 (a row a cycle) or 1 (a word a cycle)");
+    registers_ = static_cast<uint32_t>(registers);
+    for (uint32_t format = 1; format <= FORMAT; format++) {
+      macs_[format] = 0;
+      const char *key = MACS_KEYS[format];
+      if (!config.get(key)) {
+        continue;
+      }
+      const uint64_t macs = config.uint(key, 0);
+      if (macs < 1 || registers * macs > LINE_ROWS) {
+        throw cp::ParamError(key, config.get(key),
+                             "is not a number of multiply-accumulates a cycle: tpu_mxu_registers times it is 1 to 4 rows");
+      }
+      macs_[format] = static_cast<uint32_t>(macs);
     }
-    const uint64_t macs =
-        required(config, INT8_MACS_KEY, "the 16-bit rows' work an int8 row a cycle is, 1 or 2");
-    if (macs < 1 || macs > 2) {
-      throw cp::ParamError(
-          INT8_MACS_KEY, config.get(INT8_MACS_KEY),
-          "is not 1 or 2: an int8 row a cycle is the work of one or two 16-bit rows");
-    }
-    const uint64_t fp8 =
-        required(config, FP8_ROWS_KEY, "8-bit float rows a cycle under tpu_mxu_word_a_cycle, 2 or 4");
-    if (fp8 != 2 && fp8 != 4) {
-      throw cp::ParamError(
-          FP8_ROWS_KEY, config.get(FP8_ROWS_KEY),
-          "is not 2 or 4: 8-bit floats enter at a 16-bit word's rate or a word of four a cycle");
-    }
-    registers_      = static_cast<uint32_t>(registers);
-    word_a_cycle_   = word;
-    int8_macs_      = static_cast<uint32_t>(macs);
-    fp8_rows_       = static_cast<uint32_t>(fp8);
     const uint64_t stages = required(config, DELAY_KEY, "the cycles of each array's line");
     if (stages < 1 || stages > UINT32_MAX) {
       throw cp::ParamError(DELAY_KEY, config.get(DELAY_KEY), "is not a delay in cycles");
@@ -155,7 +147,7 @@ class Mxu : public cp::Unit {
       widest = std::max(widest, rows_a_cycle(format));
     }
     entry_.set_width(widest * arrays);
-    rows_.set_capacity(counted_rows(word_a_cycle_) * arrays);
+    rows_.set_capacity(registers_ * arrays);
     issue_.set_width(slots);
     pop_.set_width(entries);
     units_ = arrays;
@@ -180,7 +172,7 @@ class Mxu : public cp::Unit {
   void cycle() override {
     uint64_t in_line = 0;
     for (size_t i = 0; i < units_; i++) {
-      in_line += arrays_[i]->flow(entry_, rows_, counted_rows(word_a_cycle_));
+      in_line += arrays_[i]->flow(entry_, rows_, registers_);
     }
     while (insns().length() && start(insns().front())) {
       insns().pop();
@@ -381,16 +373,10 @@ class Mxu : public cp::Unit {
     return names[kind & 7];
   }
 
-  // Rows of `format` that enter the line together, one entry a cycle: a word under
-  // tpu_mxu_word_a_cycle, else a row; int8's tpu_mxu_int8_macs_per_pe times a 16-bit format's.
+  // Rows of `format` that enter the line together, one entry a cycle: tpu_mxu_registers times the
+  // format's tpu_mxu_macs_per_pe member; 0 for a format the mapping has no member for.
   uint32_t rows_a_cycle(uint32_t format) const {
-    if (format == INT8) {
-      return (word_a_cycle_ ? 2 : 1) * int8_macs_;
-    }
-    if (format == FP8) {
-      return word_a_cycle_ ? fp8_rows_ : 1;
-    }
-    return word_a_cycle_ ? rows_in_word(format) : 1;
+    return registers_ * macs_[format];
   }
 
   // Two results of one column added as a vpop of [3] adds them: int32 as an int32 accumulator
@@ -407,10 +393,6 @@ class Mxu : public cp::Unit {
     uint32_t    bits;
     std::memcpy(&bits, &z, sizeof bits);
     return bits;
-  }
-
-  static constexpr uint32_t counted_rows(bool word_a_cycle) {
-    return word_a_cycle ? 2 : 1;
   }
 
   // A failed check, in `why`.
@@ -457,6 +439,10 @@ class Mxu : public cp::Unit {
       return no(why,
                 "%s: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16",
                 what);
+    }
+    if (macs_[format] == 0) {
+      return no(why, "%s: tpu_mxu_macs_per_pe has no %s, so the machine has no operand format %u",
+                what, MACS_KEYS[format] + sizeof("tpu_mxu_macs_per_pe"), format);
     }
     const State   &s       = arrays_[which]->state;
     const Operand  operand = !prep && !push ? INPUTS : prep && (field & SECOND) ? INPUTS : WEIGHTS;
@@ -1144,9 +1130,9 @@ class Mxu : public cp::Unit {
   static constexpr const char *ARRAYS_KEY    = "tpu_mxu_units";
   static constexpr const char *REGISTERS_KEY = "tpu_mxu_registers";
   static constexpr const char *SLOTS_KEY     = "tpu_mxu_issue_slots";
-  static constexpr const char *WORD_KEY      = "tpu_mxu_word_a_cycle";
-  static constexpr const char *INT8_MACS_KEY = "tpu_mxu_int8_macs_per_pe";
-  static constexpr const char *FP8_ROWS_KEY  = "tpu_mxu_fp8_rows_a_cycle";
+  static constexpr const char *MACS_KEYS[4]  = {"", "tpu_mxu_macs_per_pe.int8",
+                                                "tpu_mxu_macs_per_pe.fp8",
+                                                "tpu_mxu_macs_per_pe.bf16"};
 
   cp::Port                    entry_{*this, "input", 1};
   Counter                      rows_{*this, "rows", 1};
@@ -1156,9 +1142,7 @@ class Mxu : public cp::Unit {
   std::optional<Array>         arrays_[MAX_ARRAYS];
   cp::Port                    pop_{*this, "pop", 256};
   uint32_t                     registers_    = 1;
-  bool                         word_a_cycle_ = false;
-  uint32_t                     int8_macs_    = 1;
-  uint32_t                     fp8_rows_     = 4;
+  uint32_t                     macs_[4]      = {0, 0, 0, 0};
   size_t                       units_        = 1;
 };
 

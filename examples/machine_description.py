@@ -15,7 +15,8 @@ def refuse(path, why):
     sys.exit(1)
 
 
-# The machine description as cp_params in include/coprocessor.h defines it.
+# The machine description as cp_params in include/coprocessor.h defines it: a scalar is one entry; a key whose value is
+# a one-level mapping of scalars is one entry `key.member` for each member.
 def machine_description(path):
     with open(path) as f:
         root = next(yaml.compose_all(f, Loader=yaml.SafeLoader), None)
@@ -23,11 +24,18 @@ def machine_description(path):
         return {}
     if not isinstance(root, yaml.MappingNode):
         refuse(path, "the top level of a machine description is a mapping")
-    settings = {
-        key.value: value.value
-        for key, value in root.value
-        if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode) and value.tag != YAML_NULL
-    }
+    settings = {}
+    for key, value in root.value:
+        if not isinstance(key, yaml.ScalarNode):
+            continue
+        if isinstance(value, yaml.ScalarNode) and value.tag != YAML_NULL:
+            settings[key.value] = value.value
+        elif isinstance(value, yaml.MappingNode):
+            for name, member in value.value:
+                if not isinstance(name, yaml.ScalarNode) or not isinstance(member, yaml.ScalarNode):
+                    refuse(path, f"{key.value}: a mapping holds scalars one level deep")
+                if member.tag != YAML_NULL:
+                    settings[f"{key.value}.{name.value}"] = member.value
     if RESERVED in settings:
         refuse(path, f"{RESERVED} is the key the base path is handed to the model under; the file may not have it")
     return settings

@@ -46,12 +46,29 @@ machine_over() {
   machine_with "$1" "${lines[@]}"
 }
 
+# flat_machine <machine.yml>: the path of the description with each one-level mapping written as `key.member` scalars,
+# which Spike's own reader keeps (it reads top-level scalars only); a refused description ends there with the reason.
+flat_machine() {
+  local flat="$BUILD/spike-flat-$(printf %s "$1" | md5sum | cut -c1-12).yml"
+  "$PYTHON" -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from machine_description import machine_description
+for key, value in machine_description(sys.argv[2]).items():
+    print(key + ": \x27" + value.replace("\x27", "\x27\x27") + "\x27")
+' "$REPO/examples" "$1" > "$flat" || return
+  echo "$flat"
+}
+
 # spike_command <model.so> <machine.yml, or ""> [spike options]
 # Sets SIM_COMMAND to the command that runs a program under Spike, the program (and its arguments) to follow.
 # A machine description says the lanes, the scratchpad and VLEN; without one, VLEN is given here.
 spike_command() {
-  local machine=(--varch=vlen:256,elen:64)
-  [ -n "$2" ] && machine=("--machine-config=$2")
+  local machine=(--varch=vlen:256,elen:64) flat
+  if [ -n "$2" ]; then
+    flat=$(flat_machine "$2") || return
+    machine=("--machine-config=$flat")
+  fi
   SIM_COMMAND=("$SPIKE" --extlib="$1" --isa=rv64gcv_zfh_xcoprocessor "${machine[@]}" "${@:3}" "$PK")
 }
 

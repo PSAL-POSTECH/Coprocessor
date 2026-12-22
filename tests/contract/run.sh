@@ -42,6 +42,8 @@ printf "${MACHINE}latency: 8 cycles\n" > "$BUILD/malformed.yml"
 printf -- '- plain: 8\n' > "$BUILD/not_a_mapping.yml"
 printf 'latency: 10\ndepth: 1\n' > "$BUILD/one_at_a_time.yml"
 printf 'latency: 100\n' > "$BUILD/slow.yml"
+{ printf "$MACHINE"; printf 'deep: {a: {b: 1}}\n'; } > "$BUILD/deep_flow.yml"
+{ printf "$MACHINE"; printf 'deep:\n  a:\n    b: 1\n'; } > "$BUILD/deep_block.yml"
 
 echo "-- one header"
 log="$BUILD/header.log"
@@ -94,6 +96,16 @@ for sim in spike gem5 qemu; do
   part + "run_base_path"
   part 0 "[model] "
   verdict "$sim refuses a description with run_base_path, the key the base path is handed to the model under"
+done
+for sim in spike gem5 qemu; do
+  for style in flow block; do
+    run $sim deep_$style reports "$BUILD/deep_$style.yml" pair
+    ended 1
+    part + "deep"
+    part + "scalars one level deep"
+    part 0 "[config] "
+    verdict "$sim refuses a mapping nested deeper than one level ($style style), naming the key"
+  done
 done
 for sim in spike qemu; do
   keys=(vpu_num_lanes vpu_spad_size_kb_per_lane vpu_vector_length_bits)

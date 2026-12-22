@@ -28,7 +28,7 @@ Read first:
   │   (examples/tpu/*.hpp)          machine description:       │
   │                                 tpu_mxu_registers     1    │
   │                                 tpu_mxu_issue_slots   1    │
-  │                                 tpu_mxu_word_a_cycle  0    │
+  │                                 tpu_mxu_macs_per_pe {1,1}  │
   └────────────────────────────────────────────────────────────┘
 ```
 
@@ -80,13 +80,14 @@ machine description states it, and a key it leaves out is refused at
 - `tpu_mxu_issue_slots` (1, 2): how many of `vmatprep`, `vmatpush` and
   `vmatmul` the unit carries out in one cycle, over all arrays; the unit accepts
   `tpu_mxu_issue_slots + tpu_mxu_units` a cycle into its `insns()`.
-- `tpu_mxu_word_a_cycle` (0, 1): whether a 32-bit word that holds two 16-bit
-  rows enters the array in one cycle (v6e), or one row enters a cycle (v3).
-- `tpu_mxu_int8_macs_per_pe` (1, 2): an int8 row a cycle is the work of one or
-  two 16-bit rows.
+- `tpu_mxu_macs_per_pe`, a mapping of `bf16`, `int8` and `fp8` (each 1 to 4 / `tpu_mxu_registers`):
+  the multiply-accumulates a processing element does a cycle on an operand of
+  that format; the rows entering the array a cycle are `tpu_mxu_registers` times
+  it (v6e: 2, 4, 2; v3: 1, 1). A format not in the mapping (the v3's 8-bit float) is
+  refused: its `vmatprep`, `vmatpush` or `vmatmul` is a fault.
 
 So one machine file holds the shape the compiler and the model both read.
-`libtpuv6e.so` with `1`, `1` and `0` runs `mxu.S` and `mxu_rate.S` as
+`libtpuv6e.so` with `tpu_mxu_registers: 1`, `tpu_mxu_issue_slots: 1` and the v3's rates runs `mxu.S` and `mxu_rate.S` as
 `libtpuv3.so` does (`tests/tpuv3/run.sh`, asserted, with the values each key
 refuses).
 
@@ -240,8 +241,8 @@ main:
 source scripts/sim.sh build
 rv_program prep.S prep
 # tests/tpu/functional/machine.yml states the v6e's matrix unit; v3.yml is it with the v3's, as tests/tpuv3/functional/run.sh makes it
-machine_with tests/tpu/functional/machine.yml 'tpu_mxu_registers: 1' 'tpu_mxu_issue_slots: 1' 'tpu_mxu_word_a_cycle: 0' \
-  'tpu_mxu_int8_macs_per_pe: 1' 'tpu_mxu_delay_cycles: 7' > v3.yml
+machine_with tests/tpu/functional/machine.yml 'tpu_mxu_registers: 1' 'tpu_mxu_issue_slots: 1' 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 1}' \
+  'tpu_mxu_delay_cycles: 7' > v3.yml
 spike_run build/libtpuv3.so v3.yml prep
 gem5_run m5out build/libtpuv3.so tests/tpuv3/mxu.yml prep --max-ticks 100000000
 ```
@@ -270,7 +271,7 @@ or four 8-bit rows (a word of one single, format 0, is refused) ([tpuv6e: words 
 word tagged with the rows that enter the line with it (`mxu.hpp:302-312`):
 
 ```cpp
-const uint32_t field = cp::rs1(insn), word = word_a_cycle_ ? rows_in_word(field) : 1;
+const uint32_t field = cp::rs1(insn), word = rows_a_cycle(field & FORMAT);
 ...
 for (uint64_t row = 0; row < rows; row++) {
   Input in{row % word ? 0 : word, {}};
@@ -284,15 +285,14 @@ has room for its rows (`Array::flow`, `mxu.hpp:175-180`). So for `vl` = 4
 words of bfloat16 (8 rows):
 
 ```
-  v3  (tpu_mxu_word_a_cycle 0):  8 words of 1 row       input port: 1 row a cycle
-  v6e (tpu_mxu_word_a_cycle 1):  4 words of 2 rows      input port: 2 rows a cycle
+  v3  (tpu_mxu_registers 1):  8 entries of 1 row       input port: 1 row a cycle
+  v6e (tpu_mxu_registers 2):  4 entries of 2 rows      input port: 2 rows a cycle
 ```
 
-An entry is a word under `tpu_mxu_word_a_cycle`, else one row; an int8 entry is
-`tpu_mxu_int8_macs_per_pe` times a 16-bit format's (4 rows on the v6e, 1 on the
-v3). The input port's width is the widest
+An entry is `tpu_mxu_registers` times the format's `tpu_mxu_macs_per_pe` member rows
+(bfloat16 2 on the v6e, int8 4, 8-bit float 2; 1, 1 on the v3). The input port's width is the widest
 entry x `tpu_mxu_units` rows: 1 on the v3, 4 on the v6e. `TPUV3_MXU.rows` counts
-at most a 16-bit word's rows an entry, `(word_a_cycle ? 2 : 1)`, which is its
+at most `tpu_mxu_registers` rows an entry, which is its
 capacity: 1 on the v3, 2 on the v6e, so rows over capacity is the cycles the
 line took entries whatever the format. gem5 prints it in that counter's
 description (`rows, at most 1 a cycle`).
@@ -320,8 +320,7 @@ tpu_mxu_queue_entries: 8
 tpu_mxu_units: 1
 tpu_mxu_registers: 1
 tpu_mxu_issue_slots: 1
-tpu_mxu_word_a_cycle: 0
-tpu_mxu_int8_macs_per_pe: 1
+tpu_mxu_macs_per_pe: {bf16: 1, int8: 1}
 tpu_mxu_delay_cycles: 7
 ```
 
@@ -364,7 +363,7 @@ active_cycles    14    cycles the line holds a row: 8 + 7 - 1
 
 `libtpuv6e.so` with `tpu_mxu_registers: 1` on 4 lanes has the same 4 x 4
 array and 7 stages, so `mxu.S` runs on it unchanged. Only
-`tpu_mxu_issue_slots` and `tpu_mxu_word_a_cycle` differ:
+`tpu_mxu_issue_slots` and the rates differ:
 
 ```
   tpuv3                                        tpuv6e, one register an operand
@@ -509,7 +508,7 @@ required but `cp_trace` and the DMA's. The v3's
 values differ from the v6e's:
 
 - the shape ([The model's source](#the-models-source)): `tpu_mxu_registers: 1`,
-  `tpu_mxu_issue_slots: 1`, `tpu_mxu_word_a_cycle: 0`, `tpu_mxu_int8_macs_per_pe: 1`;
+  `tpu_mxu_issue_slots: 1`, `tpu_mxu_macs_per_pe: {bf16: 1, int8: 1}`, no fp8;
 - `tpu_mxu_delay_cycles`, a systolic array's `2 x vpu_num_lanes - 1`: 255 at
   128 lanes, 7 at 4 ([Lanes set the delay](#lanes-set-the-delay)).
 - `tpu_xlu_units` is not read: the model has one XLU.
@@ -757,7 +756,7 @@ check proves what:
 - `mxu.S`, 8 and 128 lanes: the delay is `2 x lanes - 1`.
 - `tpu_mxu_registers: 1` on `libtpuv6e.so` at 4 and 128 lanes (two slots, a
   word a cycle); `libtpuv3.so` at 8 lanes.
-- `tpu_mxu_registers`, `tpu_mxu_issue_slots`, `tpu_mxu_word_a_cycle`:
+- `tpu_mxu_registers`, `tpu_mxu_issue_slots`, `tpu_mxu_macs_per_pe`:
   `libtpuv6e.so` with the v3's values runs `mxu.S` and `mxu_rate.S` as
   `libtpuv3.so`; a value outside each key's range is refused.
 - The v3 machine: its `config.ini`, the programs of the list above, and `mxu.S` timed as on `gem5_se.py`.

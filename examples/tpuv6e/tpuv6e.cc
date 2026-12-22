@@ -1,10 +1,12 @@
 // Example: a TPU v6e as one model, libtpuv6e.so: the tpu example's special-function, misc and
 // cross-lane units, and its matrix unit (tpu/mxu.hpp), its shape the machine description's. The
 // v6e's: 256 x 256 on 128 lanes, so an operand is two registers (tpu_mxu_registers: 2); two MXU
-// slots a bundle, shared by its MXUs (tpu_mxu_issue_slots: 2); a word of two 16-bit rows a cycle
-// (tpu_mxu_word_a_cycle: 1), and four int8 rows (tpu_mxu_int8_macs_per_pe: 2). On one v6e an int8
+// slots a bundle, shared by its MXUs (tpu_mxu_issue_slots: 2); two bfloat16 rows a cycle
+// (tpu_mxu_macs_per_pe bf16: 1), four int8 rows (tpu_mxu_macs_per_pe int8: 2). On one v6e an int8
 // GEMM takes 0.50 to 0.53 of the bfloat16 one's time for K >= 512, with the same weight latches and
-// half the pushes and vmatmuls (tpu-perf-archive runs/v6e/mxu_int8/probes, PR #16).
+// half the pushes and vmatmuls (tpu-perf-archive runs/v6e/mxu_int8/probes, PR #16). 8-bit floats
+// run at bfloat16's rate (tpu_mxu_macs_per_pe fp8: 1): E4M3 dots take 0.85 to 1.00 of the bfloat16
+// ones' time while issuing half the vmatmuls (tpu-perf-archive runs/v6e/mxu_f32/probes, PR #30).
 #include "cp.hpp"
 
 #include "tpu/machine.hpp"

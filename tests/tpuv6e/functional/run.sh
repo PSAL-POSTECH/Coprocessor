@@ -89,6 +89,10 @@ refused singles-prep "tpu: vmatprep: format 0 (singles) is not an operand format
 refused singles-push "tpu: vmatpush: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
 refused singles-matmul "tpu: vmatmul: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
 
+# A machine whose tpu_mxu_macs_per_pe has no fp8 has no 8-bit float operand: its words are refused.
+machine_with "$MACHINE/machine.yml" 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 2}' > "$OUT/machine-no-fp8.yml"
+MACHINE_YML="$OUT/machine-no-fp8.yml" refused e4m3 "tpu_mxu_macs_per_pe has no fp8, so the machine has no operand format 2"
+
 echo "-- the matrix unit with tpu_mxu_units: 2"
 machine_with "$MACHINE/machine.yml" 'tpu_mxu_units: 2' > "$OUT/machine-mxu2.yml"
 MACHINE_YML="$OUT/machine-mxu2.yml" on_model mxu-arrays -- mxu arrays; rc=$?
