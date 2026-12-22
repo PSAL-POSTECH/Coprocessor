@@ -69,7 +69,7 @@ class Tpuv3 final : public cp::Model {
 };
 ```
 
-`tpuv6e.cc` holds the same units, with four numbered XLUs, the unit names
+`tpuv6e.cc` holds the same units, with two numbered XLUs, the unit names
 `TPUV6E_*` and the name `tpuv6e`. The array's shape is not in the source: the
 machine description states it, and a key it leaves out is refused at
 `configure`. The keys that tell the v3 from the v6e (the v3's, then the v6e's):

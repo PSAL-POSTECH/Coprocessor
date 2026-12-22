@@ -685,8 +685,8 @@ Xlu
   carries as many as divide `vl`.
 - `tpu_xlu_issue_width`: XLU instructions accepted a cycle, and starts
   a cycle at the head; at least 1.
-- `tpu_xlu_units`: the XLUs the machine has, 1 to 4. Required where XLUs
-  are numbered (libtpuv6e.so); the single-XLU models (libtpu.so,
+- `tpu_xlu_units`: the XLUs the machine has. Required where XLUs
+  are numbered (libtpuv6e.so), and 2 there; the single-XLU models (libtpu.so,
   libtpuv3.so) do not read it.
 
 All

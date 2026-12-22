@@ -22,12 +22,10 @@ class Tpuv6e final : public cp::Model {
  private:
   tpu::Sfu        sfu_{*this, "TPUV6E_SFU"};
   tpu::Misc       misc_{*this, "TPUV6E_MISC"};
-  // XLUs: a push names its unit in rd[3:0], a pop in rs2 (tpu/xlu.hpp). tpu_xlu_units says how
-  // many the machine has, at most the four held here.
+  // XLUs: a push names its unit in rd[3:0], a pop in rs2 (tpu/xlu.hpp). The machine's
+  // tpu_xlu_units must be these two.
   tpu::Xlu        xlu_{*this, "TPUV6E_XLU", 0};
   tpu::Xlu        xlu1_{*this, "TPUV6E_XLU1", 1};
-  tpu::Xlu        xlu2_{*this, "TPUV6E_XLU2", 2};
-  tpu::Xlu        xlu3_{*this, "TPUV6E_XLU3", 3};
   tpu::Mxu        mxu_{*this, "TPUV6E_MXU"};
 };
 

@@ -12,10 +12,10 @@
 // field's [3] is u (units 0 and 1; its rd is a register, so the field's [4] closes its tile, as the
 // v6e folds on xlu0 and xlu1), and unit 0 alone xlu_set_pattern, whose form has no field for it;
 // constructed with none, it takes every push and pop, as before units were numbered. Numbered
-// ones read tpu_xlu_units, the XLUs the machine has: a unit numbered past it fails whatever
-// reaches it. The pattern entries are counted on both hosts, so the fault (exit
-// INVALID_XLU_PATTERN) comes on gem5 too, where the pop waited for good before. Every latency,
-// queue and rate is the machine description's: a key it leaves out is refused at configure.
+// ones are the model's two XLUs, and refuse at configure a machine whose tpu_xlu_units is not 2.
+// The pattern entries are counted on both hosts, so the fault (exit INVALID_XLU_PATTERN) comes on
+// gem5 too, where the pop waited for good before. Every latency, queue and rate is the machine
+// description's: a key it leaves out is refused at configure.
 #ifndef TPU_XLU_HPP
 #define TPU_XLU_HPP
 
@@ -140,14 +140,14 @@ class Xlu : public cp::Unit {
   static constexpr cp::Encoding XLU_PUSH_REDUCE{0xAA00305B, FORM, "xlu_push_reduce"};
   static constexpr cp::Encoding XLU_POP{0x0400305B, FORM, "xlu_pop"};
 
-  static constexpr uint32_t MAX_UNITS = 4;
+  static constexpr uint32_t UNITS = 2;
 
   // `name` is the component as its statistics report it; the model that holds the component says
   // it. `unit`: the unit's number on a machine of several (see above); -1, the only unit, taking
   // every push and pop.
   Xlu(cp::Model &model, const char *name, int unit = -1) : cp::Unit(model, name), unit_(unit) {
-    if (unit >= static_cast<int>(MAX_UNITS)) {
-      throw std::invalid_argument("tpu::Xlu: a unit number of at most 3");
+    if (unit >= static_cast<int>(UNITS)) {
+      throw std::invalid_argument("tpu::Xlu: a unit number of 0 or 1");
     }
     if (unit < 0) {
       for (const cp::Encoding &e : {XLU_PUSH, XLU_SET_PATTERN, XLU_PUSH_REDUCE, XLU_POP}) {
@@ -155,17 +155,14 @@ class Xlu : public cp::Unit {
       }
       return;
     }
-    static constexpr const char *PUSHES[MAX_UNITS] = {"xlu_push", "xlu1_push", "xlu2_push",
-                                                      "xlu3_push"};
-    static constexpr const char *POPS[MAX_UNITS] = {"xlu_pop", "xlu1_pop", "xlu2_pop", "xlu3_pop"};
+    static constexpr const char *PUSHES[UNITS] = {"xlu_push", "xlu1_push"};
+    static constexpr const char *POPS[UNITS] = {"xlu_pop", "xlu1_pop"};
     const uint32_t u = static_cast<uint32_t>(unit);
     register_insn({XLU_PUSH.match | u << 7, XLU_PUSH.mask | UNIT_RD, PUSHES[u]});
     register_insn({XLU_POP.match | u << 20, XLU_POP.mask | UNIT_RS2, POPS[u]});
-    static constexpr const char *FOLDS_OF[2] = {"xlu_push_reduce", "xlu1_push_reduce"};
-    if (u < 2) {
-      register_insn({XLU_PUSH_REDUCE.match | u << FOLD_UNIT_BIT,
-                     XLU_PUSH_REDUCE.mask | 1u << FOLD_UNIT_BIT, FOLDS_OF[u]});
-    }
+    static constexpr const char *FOLDS_OF[UNITS] = {"xlu_push_reduce", "xlu1_push_reduce"};
+    register_insn({XLU_PUSH_REDUCE.match | u << FOLD_UNIT_BIT,
+                   XLU_PUSH_REDUCE.mask | 1u << FOLD_UNIT_BIT, FOLDS_OF[u]});
     if (u == 0) {
       register_insn(XLU_SET_PATTERN);
     }
@@ -180,8 +177,6 @@ class Xlu : public cp::Unit {
     const uint64_t entries = required(config, QUEUE_KEY, "the elements the input queue holds");
     const uint64_t lanes = required(config, LANES_KEY, "the machine's lanes");
     const uint64_t issue = required(config, ISSUE_KEY, "the instructions the unit starts a cycle");
-    const uint64_t count =
-        unit_ >= 0 ? required(config, COUNT_KEY, "the machine states its XLUs") : 1;
     const uint64_t exchange_latency =
         required(config, EXCHANGE_LATENCY_KEY,
                  "the cycles an exchange's tile of 32-bit elements takes through the stages");
@@ -213,9 +208,9 @@ class Xlu : public cp::Unit {
           "is more than 65535 lanes: an exchange's result of that many slots does not fit one "
           "entry");
     }
-    if (count < 1 || count > MAX_UNITS) {
+    if (unit_ >= 0 && required(config, COUNT_KEY, "the machine states its XLUs") != UNITS) {
       throw cp::ParamError(COUNT_KEY, config.get(COUNT_KEY),
-                           "is not between 1 and 4: rd[3:0] and rs2 name at most 4 XLUs");
+                           "is not 2: the model holds two XLUs");
     }
     if (issue < 1 || issue > UINT32_MAX) {
       throw cp::ParamError(ISSUE_KEY, config.get(ISSUE_KEY), "is not an issue rate");
@@ -237,7 +232,6 @@ class Xlu : public cp::Unit {
                            "is less than one 32-bit element a cycle (vpu_num_lanes x 4 bytes)");
     }
 
-    count_ = count;
     issue_.set_width(issue);
     insns().configure(2 * issue, issue);
     input_.configure(entries);
@@ -382,11 +376,6 @@ class Xlu : public cp::Unit {
   // One step of the head; true when it leaves: completed, or faulted for a field the unit has no
   // form of. A started pop needs no issue slot; everything else starts and ends now.
   bool issue_head(const Insn &in) {
-    if (unit_ >= 0 && static_cast<uint64_t>(unit_) >= count_) {
-      fail(in, message("xlu: unit %d, and the machine has %llu XLUs (tpu_xlu_units)", unit_,
-                       static_cast<unsigned long long>(count_)));
-      return true;
-    }
     if (const std::string why = check_fields(in); !why.empty()) {
       fail(in, why);
       return true;
@@ -863,7 +852,7 @@ class Xlu : public cp::Unit {
   static constexpr const char *ISSUE_KEY = "tpu_xlu_issue_width";
   // Bytes a cycle into the stages and out to the pops (an element is vpu_num_lanes values).
   static constexpr const char *BYTES_KEY = "tpu_xlu_bytes_per_cycle";
-  // XLUs the machine has: required where units are numbered (1 to MAX_UNITS); unread otherwise.
+  // XLUs the machine has: required, and 2, where units are numbered; unread otherwise.
   static constexpr const char *COUNT_KEY = "tpu_xlu_units";
   static constexpr const char *LANES_KEY = "vpu_num_lanes";
 
@@ -888,7 +877,6 @@ class Xlu : public cp::Unit {
   uint64_t left_          = 0;
   uint64_t staged_        = 0;
   uint64_t lanes_         = 128;
-  uint64_t count_         = 1;
   int      unit_          = -1;
   uint64_t bytes_         = 0;
   uint64_t out_bytes_     = 0;  // bytes the pops took this cycle
