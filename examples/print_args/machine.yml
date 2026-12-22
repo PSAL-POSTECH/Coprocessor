@@ -3,5 +3,5 @@ vpu_num_lanes: 4
 vpu_spad_size_kb_per_lane: 128
 vpu_spad_base_vaddr: 0xD0000000
 vpu_vector_length_bits: 256
-isa: rv64gcv_zfh_zvfh_zvfbfmin_zvfp8
+isa: rv64gcv_zfh_zvfh_zvfbfmin_zvfofp8min
 print_args_latency_cycles: 7
