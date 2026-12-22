@@ -40,6 +40,20 @@
     mxu_operand k_mxu_prep_32_e5m2, 0x2, 32, 16
     mxu_operand k_mxu_push_32_e5m2, 0x1, 32, 16
     mxu_operand k_mxu_matmul_32_e5m2, 0x0, 32, 16
+# The masked vmatprep of weights (sf.vc.xv 2 bfloat16, 3 int8, 1 8-bit float): a3 is the rows live, the scalar register
+# rs1 of the instruction; the rows at and past it are held as zero.
+.macro mxu_masked name, p
+    .globl \name
+\name:
+    vsetvli t0, a2, e32, m2, ta, ma
+    vle32.v v8, (a0)
+    sf.vc.xv \p, 0, v8, a3
+    mv      a0, t0
+    ret
+.endm
+    mxu_masked k_mxu_prep_msk_bf16, 0x2
+    mxu_masked k_mxu_prep_msk_int8, 0x3
+    mxu_masked k_mxu_prep_msk_fp8, 0x1
 # Elements of 16 bits, which the unit refuses: its operands are words.
     mxu_operand k_mxu_push_16, 0x1, 16
 

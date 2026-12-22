@@ -51,6 +51,7 @@ The `rs1` field `[4:0]` and the array number (`rd[3:0]`, or `rs2` for `vpop`, `a
 |---|---|---|
 | `vmatprep` | `0x2A00305B` | holds the upper half of an operand: `[2]` 0 weights, 1 inputs. Nothing enters the array. |
 | `vmatpush` | `0x2600305B` | stages one weight per row in every column, in the half of the depth `[4:3]` names (1 first, 2 second); clears the held weights' half. |
+| `vmatprep_msk_bf16`, `_int8`, `_fp8` | `0x2A00405B`, `0x2E00405B`, `0x2600405B` (sf.vc.xv 2, 3, 1) | a `vmatprep` of weights (the encoding gives the format; E5M2 by `rd[4]`) whose `rs1` is a scalar register: the rows of the held half at and past its value are zero (the v6e's `vmatprep.subr.msk`). Timing as a `vmatprep`. |
 | `vmatmul` | `0x2200305B` | with `[2]` set first makes the staged weights active; then puts `vl x rows_in_word` input rows in the input queue; clears the held inputs' half. |
 | `vpop` | `0x0800305B` | takes `vl` rows of the lower (`[2]` 0) or upper (1) half of the columns into `vd`; `[3]` adds the next array's row; format 0 writes singles, 1 int32. |
 
@@ -64,7 +65,7 @@ singles, 1 int32. A word is 32 bits.
 ```
  issue --> insns() (2W, W a cycle; W = issue slots + arrays) --heads in program order-->
    vmatprep / vmatpush: the array's state and values only
-   vmatmul: vl x rows_in_word rows --> array<i>_input --one word a cycle--> array<i>_line --> array<i>_lower, array<i>_upper
+   vmatmul: vl x rows_in_word rows --> array<i>_input --one word a cycle--> array<i>_line --> array<i>_lower, array<i>_upper (the upper only if the active weights hold upper columns: a push that took a held `vmatprep`, or a transposed one of the upper columns, since the last latch)
    vpop: vl rows <-- one of the output queues
 ```
 
@@ -111,7 +112,7 @@ Checks, in order (`can_start()`):
 4. a `vmatprep` whose operand's half is held waits; a `vmatprep` with one register faults; the element width is 32 bits;
    `rd[4]` (E5M2) needs format 2;
 5. a `vmatpush`'s `[4:3]` is 1, or 2 with two registers (not 0, not 3: `vmatpush3` is not modelled);
-6. with two registers a `vmatpush` or `vmatmul` needs its operand's held half, of the same rows and the same kind;
+6. with two registers a `vmatmul` and a transposed `vmatpush` need their operand's held half, of the same rows and the same kind; a `vmatpush` of rows takes one if held (checked alike) and stages zero upper columns if not;
 7. a `vmatmul` that latches needs a pushed weight; one that does not needs a latched one; its inputs' int8-ness must equal
    the weights'.
 

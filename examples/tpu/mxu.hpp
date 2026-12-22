@@ -10,13 +10,16 @@
 // vpop takes (0 lower, 1 upper);
 // [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper), of the columns a transposed one
 // (a vmatpush's [2], the v6e's vmatpush.xpose: a lane is a depth and a register's rows are columns). A vpop's [3]: each row is its
-// array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. A vmatmul's [3]: its rows' outputs go to
-// the lower half's queue alone, as the v6e pops only the lower half of a product no wider than the lanes; no vpop
-// takes an upper half of them. Format 1: four int8 a
+// array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. A vmatmul's outputs go to the upper
+// half's queue only if the weights it computes with hold an upper half of the columns (a vmatpush that took a held
+// vmatprep, or a transposed one of the upper columns, since the last latch), as the v6e pops only the lower half of
+// a product no wider than the lanes; no vpop takes an upper half of the others. Format 1: four int8 a
 // word, summed as int32, which a vpop of format 1 writes. sf.vc.iv's rd: [3:0] the array, [4] the
 // 8-bit float of format 2 is E5M2 (else E4M3). Rows that enter the line together: a word of four
 // rows at most. The encodings are funct6, vm and funct3 of custom-2: sf.vc.iv 0, 1 and 2, and
-// sf.vc.v.i 2, as the tpu model's two arrays have them. The rows counter's rows an entry at most,
+// sf.vc.v.i 2, as the tpu model's two arrays have them. The masked vmatprep, as the v6e's vmatprep.subr.msk, is for
+// weights and is sf.vc.xv 2 (bfloat16), 3 (int8) and 1 (8-bit float, E5M2 by rd[4]); its rs1 is a scalar register
+// whose value is the rows live: the held rows at and past it are zero. The rows counter's rows an entry at most,
 // and each array's capacity: tpu_mxu_registers, a 16-bit format's rows a cycle. Rows over
 // capacity is then the cycles a line took entries, whatever the format, a word of four 8-bit rows
 // counted as two. A vmatprep while its operand's half is held fails with no reason: it waits. A
@@ -59,7 +62,7 @@ class Mxu : public cp::Unit {
   // `name` is the component as its statistics report it; the model that holds the component says
   // it.
   Mxu(cp::Model &model, const char *name) : cp::Unit(model, name) {
-    for (const cp::Encoding &e : {VMATMUL, VMATPUSH, VMATPREP, VPOP}) {
+    for (const cp::Encoding &e : {VMATMUL, VMATPUSH, VMATPREP, VPOP, PREP_MSK_BF16, PREP_MSK_INT8, PREP_MSK_FP8}) {
       register_insn(e);
     }
   }
@@ -70,7 +73,6 @@ class Mxu : public cp::Unit {
   static constexpr uint32_t XPOSE     = 0x4;
   static constexpr uint32_t DEPTH     = 0x18;
   static constexpr uint32_t ADD       = 0x8;
-  static constexpr uint32_t LOWER     = 0x8;
   static constexpr uint32_t INT8      = 1;
   static constexpr uint32_t FP8       = 2;
   static constexpr uint32_t ARRAY     = 0xF;
@@ -205,18 +207,24 @@ class Mxu : public cp::Unit {
   static constexpr cp::Encoding VMATPUSH{0x2600305B, FORM, "vmatpush"};
   static constexpr cp::Encoding VMATPREP{0x2A00305B, FORM, "vmatprep"};
   static constexpr cp::Encoding VPOP{0x0800305B, FORM, "vpop"};
+  static constexpr cp::Encoding PREP_MSK_BF16{0x2A00405B, FORM, "vmatprep_msk_bf16"};
+  static constexpr cp::Encoding PREP_MSK_INT8{0x2E00405B, FORM, "vmatprep_msk_int8"};
+  static constexpr cp::Encoding PREP_MSK_FP8{0x2600405B, FORM, "vmatprep_msk_fp8"};
 
  private:
   enum Operand : uint32_t { WEIGHTS, INPUTS };
 
   // One array's state: whether each operand's upper half is held, of how many rows and of which
   // kind; whether a push has staged weights, and a latch made them active; and whether the staged
-  // and the active weights are int8.
+  // and the active weights are int8; and whether the staged and the active weights hold an upper half of
+  // the columns, which the pushes since the last latch brought.
   struct State {
     bool     held[2]       = {false, false};
     uint64_t rows[2]       = {0, 0};
     uint32_t kind[2]       = {0, 0};
     bool     pushed        = false;
+    bool     staged_upper  = false;
+    bool     active_upper  = false;
     bool     latched       = false;
     bool     staged_int8   = false;
     bool     active_int8   = false;
@@ -255,7 +263,7 @@ class Mxu : public cp::Unit {
   };
 
   // A row in an input queue: its outputs, on the first row of an entry the rows that enter the line
-  // with it, and whether its outputs go to the lower half's queue alone (a vmatmul's LOWER).
+  // with it, and whether its outputs go to the lower half's queue alone (the weights hold no upper columns).
   struct Input {
     uint32_t word;
     Out      out;
@@ -354,6 +362,25 @@ class Mxu : public cp::Unit {
     return (insn.bits & e.mask) == e.match;
   }
 
+  // The instruction's field: sf.vc.iv's rs1 (an immediate); a masked vmatprep's is its encoding's format.
+  static uint32_t field_of(const cp_insn &insn) {
+    if (is(insn, PREP_MSK_BF16)) {
+      return 3;
+    }
+    if (is(insn, PREP_MSK_INT8)) {
+      return INT8;
+    }
+    return is(insn, PREP_MSK_FP8) ? FP8 : cp::rs1(insn);
+  }
+
+  static bool is_masked(const cp_insn &insn) {
+    return is(insn, PREP_MSK_BF16) || is(insn, PREP_MSK_INT8) || is(insn, PREP_MSK_FP8);
+  }
+
+  static bool is_prep(const cp_insn &insn) {
+    return is(insn, VMATPREP) || is_masked(insn);
+  }
+
   static bool is_pop(const cp_insn &insn) {
     return is(insn, VPOP);
   }
@@ -364,7 +391,7 @@ class Mxu : public cp::Unit {
 
   // What an operand's words hold: the format, and E5M2 apart from E4M3 (4 + 2).
   static uint32_t kind(const cp_insn &insn) {
-    return (cp::rs1(insn) & FORMAT) | (e5m2(insn) ? 4 : 0);
+    return (field_of(insn) & FORMAT) | (e5m2(insn) ? 4 : 0);
   }
 
   // The name of what an operand's words hold.
@@ -405,11 +432,11 @@ class Mxu : public cp::Unit {
   // Whether the instruction is ever can_start out, its checks (of its fields, then of its array's
   // state) in their order; the first that fails is `why`.
   bool can_start(const Insn &insn, std::string &why) const {
-    const uint32_t field  = cp::rs1(insn);
+    const uint32_t field  = field_of(insn);
     const uint32_t sew    = insn.sew_bits;
     const uint32_t format = field & FORMAT;
     const uint32_t which  = array_of(insn);
-    const bool     prep   = is(insn, VMATPREP);
+    const bool     prep   = is_prep(insn);
     const bool     push   = is(insn, VMATPUSH);
     const char    *what   = is_pop(insn) ? "vpop"
                             : prep       ? "vmatprep"
@@ -477,14 +504,15 @@ class Mxu : public cp::Unit {
           "vmatpush: [4:3] 2 names a second half of the depth, which an array of lanes x lanes has not");
     }
     const uint64_t rows = uint64_t{insn.vl} * rows_in_word(field);
-    if (registers_ > 1 && !s.held[operand]) {
+    const bool columns_only = push && !(field & XPOSE);
+    if (registers_ > 1 && !s.held[operand] && !columns_only) {
       return no(why, "%s: no vmatprep of its upper half came before it", what);
     }
-    if (registers_ > 1 && s.rows[operand] != rows) {
+    if (registers_ > 1 && s.held[operand] && s.rows[operand] != rows) {
       return no(why, "%s: %zu rows, and the vmatprep before it held %zu", what,
                 static_cast<size_t>(rows), static_cast<size_t>(s.rows[operand]));
     }
-    if (registers_ > 1 && s.kind[operand] != kind(insn)) {
+    if (registers_ > 1 && s.held[operand] && s.kind[operand] != kind(insn)) {
       return no(why, "%s: words of %s, and the vmatprep before it held %s", what,
                 kind_name(kind(insn)), kind_name(s.kind[operand]));
     }
@@ -494,10 +522,6 @@ class Mxu : public cp::Unit {
 
     const bool int8  = format == INT8;
     const bool latch = field & LATCH;
-    if ((field & LOWER) && registers_ < 2) {
-      return no(why,
-                "vmatmul: [3] keeps its outputs from the upper half, which an array of lanes x lanes has not");
-    }
     if (latch && !s.pushed) {
       return no(why, "vmatmul: no weight was pushed before it");
     }
@@ -518,7 +542,7 @@ class Mxu : public cp::Unit {
     if (!can_start(insn, why)) {
       return why.empty() ? false : (fail(insn, why), true);
     }
-    const uint32_t field = cp::rs1(insn);
+    const uint32_t field = field_of(insn);
     const uint32_t vl    = insn.vl;
     Array         &a     = *arrays_[array_of(insn)];
 
@@ -587,14 +611,14 @@ class Mxu : public cp::Unit {
       return true;
     }
 
-    const bool      weights = is(insn, VMATPUSH) || (is(insn, VMATPREP) && !(field & SECOND));
+    const bool      weights = is(insn, VMATPUSH) || (is_prep(insn) && !(field & SECOND));
     cp::Port      &slot    = weights ? a.weight_issue : a.input_issue;
     const uint64_t  rows    = uint64_t{vl} * rows_in_word(field);
     if (!issue_.available() || (is(insn, VMATMUL) && a.input.available() < rows) ||
         !slot.utilize(1) || !issue_.utilize(1)) {
       return false;
     }
-    if (is(insn, VMATPREP)) {
+    if (is_prep(insn)) {
       prep(insn, a, weights ? WEIGHTS : INPUTS, rows);
     } else if (is(insn, VMATPUSH)) {
       push(insn, a);
@@ -606,7 +630,7 @@ class Mxu : public cp::Unit {
   }
 
   // vmatprep holds the upper half of its operand until the next vmatpush or vmatmul of that operand
-  // takes it.
+  // takes it; a masked one holds zero in the rows at and past the bound its rs1 names.
   void prep(const Insn &insn, Array &a, Operand operand, uint64_t rows) {
     a.state.held[operand] = true;
     a.state.rows[operand] = rows;
@@ -614,6 +638,13 @@ class Mxu : public cp::Unit {
     if (functional()) {
       Values &v = a.values;
       operand_rows(ctx(), insn, v.upper[operand]);
+      if (is_masked(insn)) {
+        const uint64_t bound = ctx().read_xreg(cp::rs1(insn));
+        const size_t   lanes = ctx().num_lanes();
+        for (size_t row = std::min<uint64_t>(bound, rows); row < rows; row++) {
+          std::fill_n(v.upper[operand].data() + row * lanes, lanes, 0.0f);
+        }
+      }
     }
   }
 
@@ -622,19 +653,21 @@ class Mxu : public cp::Unit {
   // enters the array. A transposed one (XPOSE) stages a column per row at every depth in one half of
   // the columns, which moves the same way.
   void push(const Insn &insn, Array &a) {
+    const uint32_t half = (field_of(insn) & DEPTH) >> 3;
     if (functional()) {
-      stage(ctx(), insn, a.values, (cp::rs1(insn) & DEPTH) >> 3);
+      stage(ctx(), insn, a.values, half, a.state.held[WEIGHTS]);
     }
+    a.state.staged_upper |= (field_of(insn) & XPOSE) ? half == 2 : a.state.held[WEIGHTS];
     a.state.held[WEIGHTS] = false;
     a.state.pushed        = true;
-    a.state.staged_int8   = (cp::rs1(insn) & FORMAT) == INT8;
+    a.state.staged_int8   = (field_of(insn) & FORMAT) == INT8;
   }
 
   // The values of a push: the rows into the flat staged weights.
-  void stage(const cp::ExecContext &ctx, const Insn &insn, Values &v, uint32_t half) const {
+  void stage(const cp::ExecContext &ctx, const Insn &insn, Values &v, uint32_t half, bool held) const {
     const uint32_t lanes  = ctx.num_lanes();
     const uint32_t width  = registers_ * lanes;
-    const uint32_t format = cp::rs1(insn) & FORMAT;
+    const uint32_t format = field_of(insn) & FORMAT;
     const size_t   rows   = size_t{insn.vl} * rows_in_word(format);
     const size_t   top    = half == 1 ? 0 : lanes;
     const size_t   kept   = std::min<size_t>(rows, lanes);
@@ -642,7 +675,7 @@ class Mxu : public cp::Unit {
       v.staged.assign(size_t{width} * width, 0.0f);
       v.width = width;
     }
-    if (cp::rs1(insn) & XPOSE) {
+    if (field_of(insn) & XPOSE) {
       stage_transposed(ctx, insn, v, top, rows, kept);
       return;
     }
@@ -655,7 +688,11 @@ class Mxu : public cp::Unit {
     }
     if (registers_ > 1) {
       for (size_t row = 0; row < kept; row++) {
-        std::copy_n(&v.upper[WEIGHTS][row * lanes], lanes, block + row * width + lanes);
+        if (held) {
+          std::copy_n(&v.upper[WEIGHTS][row * lanes], lanes, block + row * width + lanes);
+        } else {
+          std::fill_n(block + row * width + lanes, lanes, 0.0f);
+        }
       }
     }
   }
@@ -687,7 +724,7 @@ class Mxu : public cp::Unit {
   // vmatmul: one that latches first makes the staged weights the active; then its outputs are made
   // and its vl words of 1, 2 or 4 rows enter the input queue, rows_a_cycle of them one entry.
   void matmul(const Insn &insn, Array &a, uint64_t rows) {
-    const uint32_t         field = cp::rs1(insn);
+    const uint32_t         field = field_of(insn);
     const uint32_t         word  = rows_a_cycle(field & FORMAT);
     const bool             latch = field & LATCH;
     std::shared_ptr<Batch> batch;
@@ -697,10 +734,11 @@ class Mxu : public cp::Unit {
       }
       batch = make_batch(ctx(), insn, a, rows);
     }
+    const bool lower = registers_ > 1 && !(latch ? a.state.staged_upper : a.state.active_upper);
     for (uint64_t row = 0; row < rows; row++) {
       Input in{row % word ? 0 : word,
                {(field & FORMAT) == INT8, batch, batch ? row * batch->width : 0},
-               (field & LOWER) != 0};
+               lower};
       if (!a.input.push(std::move(in))) {
         std::abort();
       }
@@ -708,7 +746,9 @@ class Mxu : public cp::Unit {
     a.state.held[INPUTS] = false;
     a.state.latched |= latch;
     if (latch) {
-      a.state.active_int8 = a.state.staged_int8;
+      a.state.active_int8  = a.state.staged_int8;
+      a.state.active_upper = a.state.staged_upper;
+      a.state.staged_upper = false;
     }
   }
 
@@ -744,7 +784,7 @@ class Mxu : public cp::Unit {
   // One lane's words of an operand as floats, each read by a loop of its own format.
   static void gather(const cp::ExecContext &ctx, const Insn &insn, uint32_t lane, float *dst,
                      size_t stride, size_t limit) {
-    switch (cp::rs1(insn) & FORMAT) {
+    switch (field_of(insn) & FORMAT) {
       case INT8:
         gather_rows<4>(ctx, insn, lane, dst, stride, limit, [](uint32_t word, uint32_t slot) {
           return static_cast<float>(static_cast<int8_t>(word >> (8 * slot)));
@@ -774,7 +814,7 @@ class Mxu : public cp::Unit {
   static void operand_rows(const cp::ExecContext &ctx, const Insn &insn,
                            std::vector<float> &rows) {
     const uint32_t lanes = ctx.num_lanes();
-    rows.resize(size_t{insn.vl} * rows_in_word(cp::rs1(insn) & FORMAT) * lanes);
+    rows.resize(size_t{insn.vl} * rows_in_word(field_of(insn) & FORMAT) * lanes);
     for (uint32_t lane = 0; lane < lanes; lane++) {
       gather(ctx, insn, lane, rows.data() + lane, lanes, rows.size() / lanes);
     }
@@ -1032,7 +1072,7 @@ class Mxu : public cp::Unit {
     const Values  &v      = array.values;
     const uint32_t lanes  = ctx.num_lanes();
     const uint32_t width  = registers_ * lanes;
-    const uint32_t format = cp::rs1(insn) & FORMAT;
+    const uint32_t format = field_of(insn) & FORMAT;
     auto           batch  = std::make_shared<Batch>();
     batch->width          = width;
     batch->out.resize(rows * width);

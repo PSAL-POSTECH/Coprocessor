@@ -72,7 +72,7 @@ machine_with "$HERE/mxu.yml" 'tpu_mxu_queue_entries: 16' > "$BUILD/tpuv6e-mxu-16
 machine_with "$REPO/examples/tpuv6e/machine.yml" > "$BUILD/tpuv6e-128.yml"
 on_gem5 mxu_lower mxu_lower "$HERE/mxu.yml"
 report "exit ${rc[mxu_lower]}, pops $(lines mxu_lower "commit vpop:")" "exit 0, pops 6" \
-  "three products of eight rows whose outputs go to the lower half's queue alone (a vmatmul's [3]), queues of 8: only the lower halves are popped, and every product leaves the line"
+  "three products of eight rows whose weights hold lower columns only, so their outputs go to the lower half's queue alone, queues of 8: only the lower halves are popped, and every product leaves the line"
 
 echo "-- matrix unit, 4 lanes, queues of 16: words of four int8 rows, tpu_mxu_macs_per_pe int8 2 (the v6e's) and 1"
 on_gem5 mxu_int8 mxu_int8 "$BUILD/tpuv6e-mxu-16.yml"
@@ -104,6 +104,28 @@ machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 2}
 on_gem5 mxu_fp8-none mxu_fp8 "$BUILD/tpuv6e-no-fp8.yml"
 why=$(grep -Fc "tpu_mxu_macs_per_pe has no fp8, so the machine has no operand format 2" "$BUILD/tpuv6e-mxu_fp8-none.gem5.log")
 report "exit ${rc[mxu_fp8-none]}, reason given $why" "exit 1, reason given 1" "a machine whose tpu_mxu_macs_per_pe has no fp8 refuses an 8-bit float operand"
+
+echo "-- matrix unit: a masked vmatprep (sf.vc.xv, rs1 the rows live) as an ordinary one's slots and cycles"
+# masked_trace <name> <format field> <pop field> <masked sf.vc.xv p, or "" for the ordinary vmatprep> <bound>
+masked_trace() {
+  local prep="sf.vc.iv  0x2, 0x0, v1, $2"
+  [ -n "$4" ] && prep="sf.vc.xv  $4, 0x0, v1, a5"
+  sed -e "s/@PREP@/$prep/" -e "s/@BOUND@/$5/" -e "s/@F@/$2/" -e "s/@PUSH@/$(($2 + 8))/" -e "s/@INPUTS@/$(($2 + 4))/" \
+    -e "s/@LOW@/$3/" -e "s/@HIGH@/$(($3 + 4))/" "$HERE/mxu_masked.S" > "$BUILD/tpuv6e-$1.S"
+  rv_program "$BUILD/tpuv6e-$1.S" "$BUILD/tpuv6e-$1" || { echo "FAIL  $1.S does not build"; exit 2; }
+  on_gem5 "$1" "$1" "$BUILD/tpuv6e-mxu-16.yml"
+}
+for format in "bfloat16 3 0 0x2" "int8 1 1 0x3" "float8 2 0 0x1"; do
+  read -r name field pop xv <<< "$format"
+  masked_trace "plain_$name" "$field" "$pop" "" 0
+  for bound in 0 1 100; do
+    masked_trace "masked_${name}_$bound" "$field" "$pop" "$xv" "$bound"
+    same=$(cmp -s <(grep '^\[cp\]' "$BUILD/tpuv6e-plain_$name.gem5.log") \
+      <(grep '^\[cp\]' "$BUILD/tpuv6e-masked_${name}_$bound.gem5.log" | sed 's/vmatprep_msk_[a-z0-9]*/vmatprep/g') && echo same || echo different)
+    report "exit ${rc[plain_$name]} and ${rc[masked_${name}_$bound]}, traces $same" "exit 0 and 0, traces same" \
+      "$name: the masked vmatprep with its bound $bound (a5) issues and commits as the ordinary one"
+  done
+done
 
 on_gem5 mxu_rate mxu_rate "$BUILD/tpuv6e-mxu-16.yml"
 queues=$(grep -o "input queue [0-9]*" "$BUILD/tpuv6e-mxu_rate.gem5.log" | cut -d' ' -f3 | tr '\n' ' ')

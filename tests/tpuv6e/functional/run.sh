@@ -75,7 +75,11 @@ refused held-kind "tpu: vmatmul: words of E4M3, and the vmatprep before it held 
 
 on_model mxu-lower -- mxu lower; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
-echo "  products whose outputs go to the lower half's queue alone (a vmatmul's [3]), three of eight rows, only the lower halves popped: $(tail -n1 "$OUT/mxu-lower.out") (exit $rc)"
+echo "  products of weights with lower columns only, whose outputs go to the lower half's queue alone, three of eight rows, only the lower halves popped: $(tail -n1 "$OUT/mxu-lower.out") (exit $rc)"
+
+on_model mxu-masked -- mxu masked; rc=$?
+if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  a masked vmatprep (sf.vc.xv, rs1 the rows live) of the upper columns with the bound at 0, inside the register, at its rows and past them: the rows at and past it are zero, as the formula says: $(tail -n1 "$OUT/mxu-masked.out") (exit $rc)"
 
 on_model mxu-e4m3 -- mxu e4m3; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
