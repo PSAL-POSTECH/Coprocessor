@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
                               {"tpu_mxu_issue_slots", "1"},
                               {"tpu_mxu_word_a_cycle", "0"},
                               {"tpu_mxu_int8_macs_per_pe", "1"},
+                              {"tpu_mxu_fp8_rows_a_cycle", "4"},
                               {"tpu_mxu_delay_cycles", "7"}};
                           const auto found = machine.find(key);
                           return found == machine.end() ? nullptr : found->second.c_str();

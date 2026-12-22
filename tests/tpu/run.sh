@@ -28,7 +28,7 @@ times() { grep -Fxc "[cp] $2" "$BUILD/tpu-$1.gem5.log"; }
 
 lines() { grep -c "^\[cp\] $2 " "$BUILD/tpu-$1.gem5.log"; }
 
-for program in sfu removed one_cycle xlu xlu_fold xlu_pattern loads addresses; do
+for program in sfu removed one_cycle xlu xlu_fold xlu_folds xlu_pattern loads addresses; do
   rv_program "$HERE/$program.S" "$BUILD/tpu-$program" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 # The test machines: examples/tpu/machine.yml with each overlay's keys.
@@ -70,6 +70,7 @@ report "exit ${rc[latency-4]}, $(eup_timing latency-4 2 6)" "exit 0, $EUP_TIMING
 echo "-- cross-lane unit: a delay line of 3 slots, an input queue of 8, a buffer of any tile, one 32-bit element a cycle in and out"
 on_gem5 xlu xlu "$BUILD/tpu-xlu.yml"
 on_gem5 xlu-fold xlu_fold "$BUILD/tpu-xlu.yml"
+on_gem5 xlu-folds xlu_folds "$BUILD/tpu-xlu.yml"
 on_gem5 xlu-wide xlu_fold "$BUILD/tpu-xlu_wide.yml"
 on_gem5 xlu-issue xlu_fold "$BUILD/tpu-xlu_issue.yml"
 on_gem5 xlu-pattern xlu_pattern "$BUILD/tpu-xlu.yml"
@@ -80,6 +81,11 @@ folded=$(said xlu-fold "issue xlu_push_reduce: the first, input queue 0, output 
 report "exit ${rc[xlu-fold]}, lines $folded, commits $(times xlu-fold "commit xlu_pop: 9 cycles after its issue")" \
   "exit 0, lines 2, commits 1" \
   "a fold push of 2 (xlu_push_reduce) is timed as xlu_push: its pop is issued the cycle after, with both elements in the input queue; they enter the 3 stages one a cycle from the next, the pop takes the two slots one a cycle, and commits in 9"
+closed=$(said xlu-folds "issue xlu_push_reduce: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0" \
+  "issue xlu_pop: 1 cycles after the last issue, 1 in flight, input queue 2, output queue 0")
+report "exit ${rc[xlu-folds]}, lines $closed, commits $(times xlu-folds "commit xlu_pop: 8 cycles after its issue") and $(times xlu-folds "commit xlu_pop: 9 cycles after its issue")" \
+  "exit 0, lines 2, commits 1 and 1" \
+  "two fold pushes of 2 that each close their tile (field [4]) go back to back: the second's elements enter the stages behind the first's, not after its pop; the first pop commits in the cycle xlu_fold.S's lone one does (8 after its issue, a cycle later), the second 2 cycles after it (9 after its own)"
 wide=$(said xlu-wide "issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0")
 report "exit ${rc[xlu-wide]}, lines $wide, commits $(times xlu-wide "commit xlu_pop: 7 cycles after its issue")" \
   "exit 0, lines 1, commits 1" \

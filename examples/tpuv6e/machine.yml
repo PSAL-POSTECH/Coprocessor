@@ -18,6 +18,7 @@ tpu_mxu_registers: 2
 tpu_mxu_issue_slots: 2
 tpu_mxu_word_a_cycle: 1
 tpu_mxu_int8_macs_per_pe: 2
+tpu_mxu_fp8_rows_a_cycle: 4
 tpu_mxu_delay_cycles: 511
 # TOGSim's v6e core_freq_mhz.
 core_freq_mhz: 1751

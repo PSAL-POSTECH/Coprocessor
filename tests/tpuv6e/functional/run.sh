@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The tpuv6e example's matrix unit on Spike or QEMU, against a formula, and what it refuses; on tests/tpu/functional's machine
+# The tpuv6e example's matrix unit and its two cross-lane units on Spike or QEMU, against a formula, and what it refuses; on tests/tpu/functional's machine
 # (also with tpu_mxu_units: 2) and common.h. Called by tests/tpuv6e/run.sh, once for each simulator.
 # Usage: [SIM=spike|qemu] [QEMU=<qemu-riscv64>] tests/tpuv6e/functional/run.sh <build-dir> <spike> <pk>
 set -uo pipefail
@@ -23,6 +23,8 @@ KERNEL_RANGE=2000000:2100000
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$HERE/kernels.S" -o "$OUT/kernels.o" || { echo "FAIL  kernels.S does not build"; exit 2; }
 riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
   -I "$MACHINE" "$HERE/mxu.c" "$OUT/kernels.o" -o "$OUT/mxu" || { echo "FAIL  mxu.c does not build"; exit 2; }
+riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
+  -I "$MACHINE" "$HERE/xlu_units.c" "$OUT/kernels.o" -o "$OUT/xlu_units" || { echo "FAIL  xlu_units.c does not build"; exit 2; }
 
 # on_model <name> -- <program> [arguments]: standard output to $OUT/<name>.out, on $MACHINE_YML if set.
 on_model() {
@@ -52,6 +54,7 @@ refused weights "tpu: vmatmul: no weight was pushed before it"
 refused latch "tpu: vmatmul: no weights were latched before it, and it does not latch"
 refused depth "tpu: vmatpush: field 3 names no half of the depth: [4:3] is 1 or 2"
 refused push3 "tpu: vmatpush: [4:3] 3 is the v6e's vmatpush3, which is not modelled"
+refused lower-upper "tpu: vpop: 2 rows asked of the upper half, 0 computed"
 refused prep-weights "cp: vmatprep waits, and nothing in its unit moves any more"
 refused prep-inputs "cp: vmatprep waits, and nothing in its unit moves any more"
 refused words "tpu: vmatpush: its elements are words of 32 bits, not of 16"
@@ -61,11 +64,18 @@ refused pop-add "tpu: vpop: [3] adds array 1's rows, and the machine has 1 (tpu_
 on_model mxu-int8 -- mxu int8; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  words of four int8 rows (format 1), a tile pushed four rows at a time and latched, a tile LANES deep, a tile pushed under vmatmuls that compute with the one before, popped as int32 (format 1), bit for bit: $(tail -n1 "$OUT/mxu-int8.out") (exit $rc)"
+on_model mxu-xpose -- mxu xpose; rc=$?
+if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  weights pushed transposed ([2] of a vmatpush, the v6e's vmatpush.xpose), a lane a depth and a register's rows columns, each half of the columns a slab at a time, against the formula and the same tile pushed as rows: $(tail -n1 "$OUT/mxu-xpose.out") (exit $rc)"
 refused pop-singles "tpu: vpop: format 0 writes singles, and its row 0 is of int8 inputs"
 refused pop-int32 "tpu: vpop: format 1 writes int32, and its row 0 is of float inputs"
 refused pop-format "tpu: vpop: a result is a single or an int32 (format 0 or 1), and format 2 of 32 bits was asked"
 refused int8-weights "tpu: vmatmul: inputs of int8, and the weights it computes with are not int8"
 refused held-kind "tpu: vmatmul: words of E4M3, and the vmatprep before it held int8"
+
+on_model mxu-lower -- mxu lower; rc=$?
+if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  products whose outputs go to the lower half's queue alone (a vmatmul's [3]), three of eight rows, only the lower halves popped: $(tail -n1 "$OUT/mxu-lower.out") (exit $rc)"
 
 on_model mxu-e4m3 -- mxu e4m3; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
@@ -90,5 +100,10 @@ for kind in arrays-add arrays-add-int8; do
   echo "  each array its own tile and input, one vpop of [3] from array 0 their sum (vpop.add of mxu0 and mxu1): $(tail -n1 "$OUT/mxu-$kind.out") (exit $rc)"
 done
 MACHINE_YML="$OUT/machine-mxu2.yml" refused array "tpu: vmatmul: array 2, and the machine has 2 (tpu_mxu_units)"
+
+echo "-- the cross-lane units, tpu_xlu_units: 2"
+on_model xlu_units -- xlu_units; rc=$?
+if [ "$rc" = 0 ] && grep -Fxq "xlu_units: all pass" "$OUT/xlu_units.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  a fold closed at its push on xlu0 and on xlu1 (xlu_push_reduce's field [3] and [4]), popped from each unit (rs2), xlu1 first: $(tail -n1 "$OUT/xlu_units.out") (exit $rc)"
 
 exit $failed

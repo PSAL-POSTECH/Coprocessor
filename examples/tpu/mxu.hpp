@@ -1,14 +1,17 @@
 // A TPU model's matrix unit: `tpu_mxu_units` arrays of tpu_mxu_registers x lanes each way, an
-// operand that many registers; tpu_mxu_issue_slots, tpu_mxu_word_a_cycle and
-// tpu_mxu_int8_macs_per_pe set its issue slots and its rows a cycle. Every key is required. Each
+// operand that many registers; tpu_mxu_issue_slots, tpu_mxu_word_a_cycle, tpu_mxu_int8_macs_per_pe
+// and tpu_mxu_fp8_rows_a_cycle set its issue slots and its rows a cycle. Every key is required. Each
 // array: an input queue -> a line of tpu_mxu_delay_cycles -> one output queue per half of its
 // columns. The field at 19:15: [1:0] what
 // a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0, a single, is no operand format
 // and faults), and what a vpop writes (0 singles, 1 int32); [2] which operand a vmatprep is for (0
 // weights, 1 inputs), whether a vmatmul latches the staged weights, or which half of the columns a
 // vpop takes (0 lower, 1 upper);
-// [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper). A vpop's [3]: each row is its
-// array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. Format 1: four int8 a
+// [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper), of the columns a transposed one
+// (a vmatpush's [2], the v6e's vmatpush.xpose: a lane is a depth and a register's rows are columns). A vpop's [3]: each row is its
+// array's plus the next array's, as the v6e's vpop.add of mxu0 and mxu1. A vmatmul's [3]: its rows' outputs go to
+// the lower half's queue alone, as the v6e pops only the lower half of a product no wider than the lanes; no vpop
+// takes an upper half of them. Format 1: four int8 a
 // word, summed as int32, which a vpop of format 1 writes. sf.vc.iv's rd: [3:0] the array, [4] the
 // 8-bit float of format 2 is E5M2 (else E4M3). Rows that enter the line together: a word of four
 // rows at most. The encodings are funct6, vm and funct3 of custom-2: sf.vc.iv 0, 1 and 2, and
@@ -63,9 +66,12 @@ class Mxu : public cp::Unit {
   static constexpr uint32_t FORMAT    = 0x3;
   static constexpr uint32_t SECOND    = 0x4;
   static constexpr uint32_t LATCH     = 0x4;
+  static constexpr uint32_t XPOSE     = 0x4;
   static constexpr uint32_t DEPTH     = 0x18;
   static constexpr uint32_t ADD       = 0x8;
+  static constexpr uint32_t LOWER     = 0x8;
   static constexpr uint32_t INT8      = 1;
+  static constexpr uint32_t FP8       = 2;
   static constexpr uint32_t ARRAY     = 0xF;
   static constexpr uint32_t E5M2_RD   = 0x10;
   static constexpr uint32_t LINE_ROWS = 4;
@@ -127,9 +133,17 @@ class Mxu : public cp::Unit {
           INT8_MACS_KEY, config.get(INT8_MACS_KEY),
           "is not 1 or 2: an int8 row a cycle is the work of one or two 16-bit rows");
     }
+    const uint64_t fp8 =
+        required(config, FP8_ROWS_KEY, "8-bit float rows a cycle under tpu_mxu_word_a_cycle, 2 or 4");
+    if (fp8 != 2 && fp8 != 4) {
+      throw cp::ParamError(
+          FP8_ROWS_KEY, config.get(FP8_ROWS_KEY),
+          "is not 2 or 4: 8-bit floats enter at a 16-bit word's rate or a word of four a cycle");
+    }
     registers_      = static_cast<uint32_t>(registers);
     word_a_cycle_   = word;
     int8_macs_      = static_cast<uint32_t>(macs);
+    fp8_rows_       = static_cast<uint32_t>(fp8);
     const uint64_t stages = required(config, DELAY_KEY, "the cycles of each array's line");
     if (stages < 1 || stages > UINT32_MAX) {
       throw cp::ParamError(DELAY_KEY, config.get(DELAY_KEY), "is not a delay in cycles");
@@ -248,17 +262,20 @@ class Mxu : public cp::Unit {
     }
   };
 
-  // A row in an input queue: its outputs, and on the first row of an entry the rows that enter the
-  // line with it.
+  // A row in an input queue: its outputs, on the first row of an entry the rows that enter the line
+  // with it, and whether its outputs go to the lower half's queue alone (a vmatmul's LOWER).
   struct Input {
     uint32_t word;
     Out      out;
+    bool     lower = false;
   };
 
-  // An entry of a line: rows entered and left together.
+  // An entry of a line: rows entered and left together, and whether they leave to the lower queue
+  // alone.
   struct Word {
     uint32_t rows;
     Out      out[LINE_ROWS];
+    bool     lower = false;
   };
 
   // One array: its issue slots, one instruction a cycle each; its queues and line, named
@@ -298,12 +315,12 @@ class Mxu : public cp::Unit {
     // an entry. Returns the rows in the line.
     uint64_t flow(cp::Port &entry, Counter &rows_in, uint32_t counted) {
       if (pipeline.length()) {
-        const uint32_t rows = pipeline.front().rows;
-        if (output.available() >= rows && (!output_upper || output_upper->available() >= rows)) {
+        const uint32_t rows  = pipeline.front().rows;
+        const bool     upper = output_upper && !pipeline.front().lower;
+        if (output.available() >= rows && (!upper || output_upper->available() >= rows)) {
           Word w = pipeline.pop();
           for (uint32_t k = 0; k < rows; k++) {
-            if ((output_upper && !output_upper->push(w.out[k])) ||
-                !output.push(std::move(w.out[k]))) {
+            if ((upper && !output_upper->push(w.out[k])) || !output.push(std::move(w.out[k]))) {
               std::abort();
             }
           }
@@ -312,7 +329,7 @@ class Mxu : public cp::Unit {
       }
 
       if (input.length() && pipeline.available() && entry.utilize(input.front().word)) {
-        Word w{input.front().word, {}};
+        Word w{input.front().word, {}, input.front().lower};
         for (uint32_t k = 0; k < w.rows; k++) {
           w.out[k] = input.pop().out;
         }
@@ -369,6 +386,9 @@ class Mxu : public cp::Unit {
   uint32_t rows_a_cycle(uint32_t format) const {
     if (format == INT8) {
       return (word_a_cycle_ ? 2 : 1) * int8_macs_;
+    }
+    if (format == FP8) {
+      return word_a_cycle_ ? fp8_rows_ : 1;
     }
     return word_a_cycle_ ? rows_in_word(format) : 1;
   }
@@ -488,6 +508,10 @@ class Mxu : public cp::Unit {
 
     const bool int8  = format == INT8;
     const bool latch = field & LATCH;
+    if ((field & LOWER) && registers_ < 2) {
+      return no(why,
+                "vmatmul: [3] keeps its outputs from the upper half, which an array of lanes x lanes has not");
+    }
     if (latch && !s.pushed) {
       return no(why, "vmatmul: no weight was pushed before it");
     }
@@ -609,7 +633,8 @@ class Mxu : public cp::Unit {
 
   // vmatpush stages a weight per row in every column in one half of the depth: what it held moves
   // down as many depths, past its last is gone, and the rows take its top in their order. Nothing
-  // enters the array.
+  // enters the array. A transposed one (XPOSE) stages a column per row at every depth in one half of
+  // the columns, which moves the same way.
   void push(const Insn &insn, Array &a) {
     if (functional()) {
       stage(ctx(), insn, a.values, (cp::rs1(insn) & DEPTH) >> 3);
@@ -631,6 +656,10 @@ class Mxu : public cp::Unit {
       v.staged.assign(size_t{width} * width, 0.0f);
       v.width = width;
     }
+    if (cp::rs1(insn) & XPOSE) {
+      stage_transposed(ctx, insn, v, top, rows, kept);
+      return;
+    }
     float *block = v.staged.data() + top * width;
     if (rows < lanes) {
       std::memmove(block + rows * width, block, (lanes - rows) * width * sizeof(float));
@@ -641,6 +670,30 @@ class Mxu : public cp::Unit {
     if (registers_ > 1) {
       for (size_t row = 0; row < kept; row++) {
         std::copy_n(&v.upper[WEIGHTS][row * lanes], lanes, block + row * width + lanes);
+      }
+    }
+  }
+
+  // The values of a transposed push: lane l's rows are columns top.. at depth l, the vmatprep's
+  // upper half the depths past the lanes; the half's older columns move along by the rows.
+  void stage_transposed(const cp::ExecContext &ctx, const Insn &insn, Values &v, size_t top,
+                        size_t rows, size_t kept) const {
+    const uint32_t lanes = ctx.num_lanes();
+    const uint32_t width = registers_ * lanes;
+    for (uint32_t depth = 0; depth < width; depth++) {
+      float *line = v.staged.data() + size_t{depth} * width + top;
+      if (rows < lanes) {
+        std::memmove(line + rows, line, (lanes - rows) * sizeof(float));
+      }
+    }
+    for (uint32_t lane = 0; lane < lanes; lane++) {
+      gather(ctx, insn, lane, v.staged.data() + size_t{lane} * width + top, 1, kept);
+    }
+    if (registers_ > 1) {
+      for (size_t row = 0; row < kept; row++) {
+        for (uint32_t lane = 0; lane < lanes; lane++) {
+          v.staged[size_t{lanes + lane} * width + top + row] = v.upper[WEIGHTS][row * lanes + lane];
+        }
       }
     }
   }
@@ -660,7 +713,8 @@ class Mxu : public cp::Unit {
     }
     for (uint64_t row = 0; row < rows; row++) {
       Input in{row % word ? 0 : word,
-               {(field & FORMAT) == INT8, batch, batch ? row * batch->width : 0}};
+               {(field & FORMAT) == INT8, batch, batch ? row * batch->width : 0},
+               (field & LOWER) != 0};
       if (!a.input.push(std::move(in))) {
         std::abort();
       }
@@ -1092,6 +1146,7 @@ class Mxu : public cp::Unit {
   static constexpr const char *SLOTS_KEY     = "tpu_mxu_issue_slots";
   static constexpr const char *WORD_KEY      = "tpu_mxu_word_a_cycle";
   static constexpr const char *INT8_MACS_KEY = "tpu_mxu_int8_macs_per_pe";
+  static constexpr const char *FP8_ROWS_KEY  = "tpu_mxu_fp8_rows_a_cycle";
 
   cp::Port                    entry_{*this, "input", 1};
   Counter                      rows_{*this, "rows", 1};
@@ -1103,6 +1158,7 @@ class Mxu : public cp::Unit {
   uint32_t                     registers_    = 1;
   bool                         word_a_cycle_ = false;
   uint32_t                     int8_macs_    = 1;
+  uint32_t                     fp8_rows_     = 4;
   size_t                       units_        = 1;
 };
 

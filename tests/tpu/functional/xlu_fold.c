@@ -6,7 +6,8 @@
 #include "common.h"
 
 kernel k_cross_fold_max, k_cross_fold_sum, k_cross_fold_min, k_cross_fold_argmax, k_cross_fold_argmin,
-    k_cross_fold_max_16, k_cross_fold_min_16, k_cross_pop_16, k_cross_pop_32;
+    k_cross_fold_max_16, k_cross_fold_min_16, k_cross_pop_16, k_cross_pop_32, k_cross_fold_max_last,
+    k_cross_fold_sum_last;
 
 enum { MAX, SUM, MIN, ARGMAX, ARGMIN };
 
@@ -118,6 +119,33 @@ static void special(void) {
   failed |= bad != 0;
 }
 
+// A tile of `depth` f32 columns at IN + 4 * at in every lane, and each column's max or sum, lane after lane.
+static void fill(int kind, unsigned long at, unsigned long depth, float *want) {
+  for (unsigned lane = 0; lane < LANES; lane++)
+    for (unsigned long k = 0; k < depth; k++) {
+      const float x = (float)((int32_t)random32() % 2001) / 64.0f;
+      *(float *)spad(lane, IN + 4 * (at + k)) = x;
+      want[k] = lane == 0 ? x : kind == SUM ? want[k] + x : x > want[k] ? x : want[k];
+    }
+}
+
+// Two tiles each closed at its push (field [4]), a max of 8 columns and a sum of 5, both pushed before either pop:
+// the pops take them in turn, each its own tile's answer.
+static void closed(void) {
+  float want[13];
+  fill(MAX, 0, 8, want);
+  fill(SUM, 8, 5, want + 8);
+  if (k_cross_fold_max_last(spad(0, IN), 0, 8) != 8 || k_cross_fold_sum_last(spad(0, IN + 32), 0, 5) != 5)
+    puts("a push did not take every element");
+  for (unsigned lane = 0; lane < LANES; lane++) memset(spad(lane, OUT), 0xA5, 4 * 13);
+  if (k_cross_pop_32(0, spad(0, OUT), 8) != 8 || k_cross_pop_32(0, spad(0, OUT + 32), 5) != 5)
+    puts("a pop did not take every element");
+  int bad = 0;
+  for (unsigned lane = 0; lane < LANES; lane++) bad += memcmp(spad(lane, OUT), want, 4 * 13) != 0;
+  printf("%s  max of 8 and sum of 5, each closed at its push, popped in turn: %d wrong\n", bad ? "FAIL" : "PASS", bad);
+  failed |= bad != 0;
+}
+
 int main(void) {
   one("max", k_cross_fold_max, MAX, 8, 0);
   one("sum", k_cross_fold_sum, SUM, 8, 0);
@@ -132,6 +160,7 @@ int main(void) {
   bf16("bf16 min", k_cross_fold_min_16, MIN, 32);
   arg_ties();
   special();
+  closed();
   puts(failed ? "xlu_fold: some fail" : "xlu_fold: all pass");
   return failed;
 }

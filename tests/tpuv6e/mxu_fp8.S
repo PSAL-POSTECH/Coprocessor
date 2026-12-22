@@ -1,0 +1,23 @@
+# The matrix unit of libtpuv6e.so with words of four 8-bit floats (format 2): mxu_int8.S's program in E4M3, the two
+# halves of a weight operand pushed to the first half of the depth, an input of four words, which latches them,
+# sixteen rows; then its eight pops as singles (format 0), the halves of the columns by turns.
+    .option norvc
+    .text
+    .globl main
+main:
+    li      t0, 4
+    vsetvli t0, t0, e32, m1, ta, ma
+    .rept 16
+    nop
+    .endr
+    .balign 64
+    sf.vc.iv  0x2, 0x0, v1, 2
+    sf.vc.iv  0x1, 0x0, v1, 10
+    sf.vc.iv  0x2, 0x0, v1, 6
+    sf.vc.iv  0x0, 0x0, v1, 6
+    .rept 4
+    sf.vc.v.i 0x2, 0x0, v2, 0
+    sf.vc.v.i 0x2, 0x0, v3, 4
+    .endr
+    li      a0, 0
+    ret

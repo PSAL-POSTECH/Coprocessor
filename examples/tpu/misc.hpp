@@ -1,10 +1,13 @@
 // A TPU's instructions with no timing of their own: tpu_misc_issue_width of them a cycle, each done
 // the cycle after its issue, when it writes its values: the lane number, the bf16 pack and unpack,
-// the f32 minimum and maximum that carry a NaN, and the DMA (dma.hpp), an untimed side path whose
-// time TOGSim counts. The encodings: custom-2 is lane number and compute, custom-1 is DMA. pack is
-// custom-2 sf.vc.v.vv funct6 10 (vd's vl words from vs2's vl elements then vs1's, each rounded to
-// bf16, two to a word); unpack_lo / unpack_hi sf.vc.v.iv funct6 10 with the field at 19:15 8 / 9
-// (vd's vl f32 from the first or the last vl of vs2's 2 * vl bf16). minimum / maximum are
+// the E4M3B11 unpack, the f32 minimum and maximum that carry a NaN, and the DMA (dma.hpp), an
+// untimed side path whose time TOGSim counts. The encodings: custom-2 is lane number and compute,
+// custom-1 is DMA. pack is custom-2 sf.vc.v.vv funct6 10 (vd's vl words from vs2's vl elements then
+// vs1's, each rounded to bf16, two to a word); unpack_lo / unpack_hi sf.vc.v.iv funct6 10 with the
+// field at 19:15 8 / 9 (vd's vl f32 from the first or the last vl of vs2's 2 * vl bf16); unpack_b11
+// the same with the field 10 (vd's vl f32 from vs2's first vl bytes, each an E4M3B11FNUZ, as the
+// v6e's vunpack.c.0.f8e4m3b11 widens 8-bit floats: XLA reads an E4M3FN through it, then corrects
+// the scale, -0 and NaN). minimum / maximum are
 // sf.vc.v.vv funct6 8 / 9: vd's vl f32 the least / greatest of vs2's and vs1's, a NaN if either is,
 // -0 below +0, as the v6e's vmin.f32 / vmax.f32 (XLA's minimum and maximum) where RISC-V's vfmin /
 // vfmax drop a NaN.
@@ -12,6 +15,7 @@
 #define TPU_MISC_HPP
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -42,6 +46,7 @@ class Misc : public cp::Unit {
   static constexpr cp::Encoding PACK{0x2800005B, FUNCTION, "pack"};
   static constexpr cp::Encoding UNPACK_LO{0x2804305B, FIELD, "unpack_lo"};
   static constexpr cp::Encoding UNPACK_HI{0x2804B05B, FIELD, "unpack_hi"};
+  static constexpr cp::Encoding UNPACK_B11{0x2805305B, FIELD, "unpack_b11"};
   static constexpr cp::Encoding MINIMUM{0x2000005B, FUNCTION, "minimum"};
   static constexpr cp::Encoding MAXIMUM{0x2400005B, FUNCTION, "maximum"};
 
@@ -50,7 +55,7 @@ class Misc : public cp::Unit {
   Misc(cp::Model &model, const char *name) : cp::Unit(model, name) {
     for (const cp::Encoding *e :
          {&VLANE_IDX, &COMPUTE, &MVIN2, &MVIN, &MVOUT, &DMA_CONFIG_DESC, &DMA_INDEX_KEY, &MVIN3,
-          &PACK, &UNPACK_LO, &UNPACK_HI, &MINIMUM, &MAXIMUM}) {
+          &PACK, &UNPACK_LO, &UNPACK_HI, &UNPACK_B11, &MINIMUM, &MAXIMUM}) {
       register_insn(*e);
     }
   }
@@ -117,6 +122,8 @@ class Misc : public cp::Unit {
       unpack(ctx, insn, 0);
     } else if (is(insn, UNPACK_HI)) {
       unpack(ctx, insn, insn.vl);
+    } else if (is(insn, UNPACK_B11)) {
+      unpack_b11(ctx, insn);
     } else if (is(insn, MINIMUM)) {
       min_max(ctx, insn, false);
     } else if (is(insn, MAXIMUM)) {
@@ -179,6 +186,35 @@ class Misc : public cp::Unit {
       for (uint32_t i = 0; i < insn.vl; i++) {
         const uint32_t e = first + i;
         out[i]           = bf16_bits_to_float(words[e / 2] >> (16 * (e & 1)));
+      }
+    }
+  }
+
+  // An E4M3B11FNUZ widened to f32, exactly: sign, 4 exponent bits of bias 11, 3 mantissa bits; no
+  // infinity, and 0x80 (the -0 of the other 8-bit floats) the only NaN, here the quiet 0x7FC00000.
+  // 0x7F is 30.
+  static float f32_of_b11(uint8_t b) {
+    if (b == 0x80u) {
+      const uint32_t nan = 0x7FC00000u;
+      float          f;
+      std::memcpy(&f, &nan, sizeof f);
+      return f;
+    }
+    const int   e = (b >> 3) & 0xF, m = b & 0x7;
+    const float magnitude =
+        e ? std::ldexp(static_cast<float>(8 + m), e - 14) : std::ldexp(static_cast<float>(m), -13);
+    return (b & 0x80u) ? -magnitude : magnitude;
+  }
+  // unpack_b11: vd's vl f32 are vs2's first vl bytes, byte i element i, each read as an
+  // E4M3B11FNUZ. vs2 is read whole before vd is written, so the two may overlap.
+  static void unpack_b11(const cp::ExecContext &ctx, const Insn &insn) {
+    std::vector<uint8_t> bytes(insn.vl);
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
+      const uint8_t *in = ctx.vreg<uint8_t>(lane, cp::rs2(insn));
+      std::copy(in, in + insn.vl, bytes.begin());
+      float *out = ctx.vreg_mut<float>(lane, cp::rd(insn));
+      for (uint32_t i = 0; i < insn.vl; i++) {
+        out[i] = f32_of_b11(bytes[i]);
       }
     }
   }

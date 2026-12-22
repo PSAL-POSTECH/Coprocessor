@@ -49,8 +49,9 @@ Everything is in program order: only the head of `insns()` works, and a pop at t
 (`xlu.hpp`). Fields are checked first, for every head instruction (`xlu.hpp`).
 
 - **`xlu_push`** (field `rs1`, bits 19:15: `[4:3]` shuffle before, `[2]` exchange, `[1:0]` shuffle after;
-  `[4:3] = 3` loads the "after" pattern, `xlu.hpp`) and **`xlu_push_reduce`** (field = fold: 0 max, 1 sum, 2
-  min, 3 argmax, 4 argmin):
+  `[4:3] = 3` loads the "after" pattern, `xlu.hpp`) and **`xlu_push_reduce`** (field `[2:0]` = fold: 0 max, 1 sum,
+  2 min, 3 argmax, 4 argmin; `[3]` its unit, xlu0 or xlu1, on a machine of numbered units; `[4]` closes its tile, as
+  `rd[4]` does an `xlu_push`'s, so the next fold can be pushed while this one's result waits in `output_`):
   - A push that never fits the tile is a `fail()`: a tile of another kind or fold width, or more than 65535 elements
     held (`fits`, `xlu.hpp`).
   - Otherwise it waits at the head while `input_.available() < vl`, then spends 1 of `issue_`

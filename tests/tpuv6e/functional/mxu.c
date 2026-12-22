@@ -1,6 +1,7 @@
 // The matrix unit of libtpuv6e.so against a formula: an array of 2 x LANES columns, an operand of two registers, words
 // of two bfloat16 rows, four int8 or four E4M3, weights staged half the depth at a time, results popped half
-// at a time. Usage: mxu [arrays | arrays-add | arrays-add-int8 | int8 | e4m3 | e5m2 | what the model refuses]; arrays and
+// at a time. Usage: mxu [arrays | arrays-add | arrays-add-int8 | int8 | e4m3 | e5m2 | xpose | what the model refuses];
+// xpose: weights pushed transposed, a lane a depth and a register's rows columns; arrays and
 // arrays-add: tpu_mxu_units: 2; int8: words
 // of four int8 rows, popped as int32; e4m3, e5m2: words of four 8-bit float rows, E5M2 named by rd[4].
 #include "common.h"
@@ -25,8 +26,8 @@ static kernel_with *const pops[] = {k_mxu_pop_32, k_mxu_pop_32_a1, k_mxu_pop_32}
 #define OUT 4096ul
 #define WIDTH (2 * LANES)
 #define SLAB 2u
-enum { SINGLE = 0, INT8 = 1, E4M3 = 2, BF16 = 3, E5M2 = 6, INPUTS = 4, UPPER = 4, LATCH = 4, PUSH1 = 8, PUSH2 = 16,
-       ADDED = 8 };
+enum { SINGLE = 0, INT8 = 1, E4M3 = 2, BF16 = 3, E5M2 = 6, INPUTS = 4, UPPER = 4, LATCH = 4, XPOSE = 4, PUSH1 = 8,
+       PUSH2 = 16, ADDED = 8, LOWER = 8 };
 
 // A float that a bfloat16 holds, of exponent 2^-30 to 2^30: every product of two is exact.
 static float value(void) {
@@ -144,10 +145,30 @@ static unsigned check_as(float (*a)[WIDTH], unsigned from, unsigned rows, unsign
 }
 static unsigned check(float (*a)[WIDTH], unsigned from, unsigned rows) { return check_as(a, from, rows, BF16); }
 
+// A product of bfloat16 whose outputs went to the lower half's queue alone (a vmatmul's [3]): its lower half popped,
+// against the formula.
+static unsigned check_lower(float (*a)[WIDTH], unsigned rows) {
+  unsigned wrong = 0;
+  if (k_vpop(0, spad(0, OUT), rows, 0, 0) != rows) puts("a vpop did not take every row");
+  for (unsigned lane = 0; lane < LANES; lane++)
+    for (unsigned row = 0; row < rows; row++) {
+      float want = 0;
+      for (unsigned k = 0; k < WIDTH; k++) want += a[row][k] * active[array_on][k][lane];
+      const float got = *(float *)spad(lane, OUT + 4 * row);
+      if (memcmp(&got, &want, sizeof got)) wrong++;
+    }
+  checked += LANES * rows;
+  return wrong;
+}
+
 static int refused(const char *which) {
   static float one[2][WIDTH];
   if (!strcmp(which, "pop")) {              // a vpop of what was never computed
     k_vpop(0, spad(0, OUT), 1, UPPER, 0);
+  } else if (!strcmp(which, "lower-upper")) {  // the upper half of a product whose outputs went to the lower alone
+    operand(k_vmatpush, one, 2, BF16, 0, PUSH1);
+    operand(k_vmatmul, one, 2, BF16, INPUTS, LATCH | LOWER);
+    k_vpop(0, spad(0, OUT), 2, UPPER, 0);
   } else if (!strcmp(which, "matmul")) {    // a vmatmul with no vmatprep before it
     k_vmatmul(spad(0, IN), 0, 1, BF16, 0);
   } else if (!strcmp(which, "push")) {      // a vmatpush after the vmatprep of an input
@@ -208,6 +229,64 @@ static int refused(const char *which) {
   }
   puts("it ran");
   return 0;
+}
+
+// Weights pushed transposed, as the v6e's vmatpush.xpose: of a tile W (depth x columns), `count` columns from `first`
+// at every depth, a lane a depth (the upper half under the vmatprep) and a register's rows the columns. The half of the
+// columns it fills moves along `count` columns, past its last is gone, and the columns take its first in their order.
+static void push_xpose(float (*w)[WIDTH], unsigned first, unsigned count, unsigned format, unsigned half) {
+  static float t[WIDTH][WIDTH];
+  const unsigned top = half == PUSH2 ? LANES : 0;
+  for (unsigned d = 0; d < WIDTH; d++) {
+    memmove(&staged[array_on][d][top + count], &staged[array_on][d][top], (LANES - count) * sizeof(float));
+    for (unsigned r = 0; r < count; r++) staged[array_on][d][top + r] = w[d][first + r];
+  }
+  for (unsigned r = 0; r < count; r++)
+    for (unsigned d = 0; d < WIDTH; d++) t[r][d] = w[d][first + r];
+  operand(k_vmatpush, t, count, format, 0, half | XPOSE);
+}
+// A tile pushed transposed, each half of the columns a slab at a time from its last, then latched and popped; then the
+// same tile pushed as rows: both hold it alike.
+// Products whose outputs go to the lower half's queue alone, three of eight rows on queues the machine sizes, only their
+// lower halves popped: each as the formula says.
+static int lower(void) {
+  enum { M = 8 };
+  static float a[M][WIDTH], w[WIDTH][WIDTH];
+  unsigned wrong = 0;
+  for (unsigned k = 0; k < WIDTH; k++)
+    for (unsigned column = 0; column < WIDTH; column++) w[k][column] = value();
+  push_half(w, BF16, PUSH1);
+  push_half(w, BF16, PUSH2);
+  for (unsigned n = 0; n < 3; n++) {
+    for (unsigned row = 0; row < M; row++)
+      for (unsigned k = 0; k < WIDTH; k++) a[row][k] = value();
+    matmul(a, M, BF16, (n == 0 ? LATCH : 0) | LOWER);
+    wrong += check_lower(a, M);
+  }
+  printf("mxu lower: %u of %u elements as the formula says\n", checked - wrong, checked);
+  return wrong != 0;
+}
+
+static int xpose(void) {
+  enum { M = 8 };
+  static float a[M][WIDTH], w[WIDTH][WIDTH];
+  unsigned wrong = 0;
+  for (unsigned format = BF16; format <= BF16; format++) {
+    for (unsigned row = 0; row < M; row++)
+      for (unsigned k = 0; k < WIDTH; k++) a[row][k] = value();
+    for (unsigned k = 0; k < WIDTH; k++)
+      for (unsigned column = 0; column < WIDTH; column++) w[k][column] = value();
+    for (unsigned half = PUSH1; half <= PUSH2; half += PUSH1)
+      for (unsigned at = LANES / SLAB; at-- > 0;) push_xpose(w, (half == PUSH2 ? LANES : 0) + at * SLAB, SLAB, format, half);
+    matmul(a, M, format, LATCH);
+    wrong += check(a, 0, M);
+    push_half(w, format, PUSH1);
+    push_half(w, format, PUSH2);
+    matmul(a, M, format, LATCH);
+    wrong += check(a, 0, M);
+  }
+  printf("mxu xpose: %u of %u elements as the formula says\n", checked - wrong, checked);
+  return wrong != 0;
 }
 
 // On a machine of two arrays: each its own tile, pushed by turns a slab at a time, so that what one array holds
@@ -362,6 +441,8 @@ int main(int argc, char **argv) {
   if (argc == 2 && !strcmp(argv[1], "int8")) return int8();
   if (argc == 2 && !strcmp(argv[1], "e4m3")) return fp8(E4M3);
   if (argc == 2 && !strcmp(argv[1], "e5m2")) return array_on = 2, fp8(E5M2);
+  if (argc == 2 && !strcmp(argv[1], "xpose")) return xpose();
+  if (argc == 2 && !strcmp(argv[1], "lower")) return lower();
   if (argc == 2) return refused(argv[1]);
   enum { M = 16 };
   static float a[M][WIDTH], low[M][WIDTH], b[3][WIDTH][WIDTH], slab[SLAB][WIDTH];

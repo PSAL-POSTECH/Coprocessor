@@ -37,7 +37,7 @@ commits() {
 # unit_stat <run> <group> <counter>: the value of cp.<group>.<counter> in the run's one dump
 unit_stat() { awk -v want=".cp.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
 
-for program in mxu mxu_int8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu ../tpu/loads; do
+for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu xlu_units ../tpu/loads; do
   rv_program "$HERE/$program.S" "$BUILD/tpuv6e-${program##*/}" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 
@@ -70,6 +70,10 @@ report "TPUV6E_MXU rows $(unit_stat mxu TPUV6E_MXU rows), rows_in_flight $(unit_
 machine_with "$HERE/mxu.yml" 'tpu_mxu_queue_entries: 16' > "$BUILD/tpuv6e-mxu-16.yml"
 # 128 lanes: the v6e machine, examples/tpuv6e/machine.yml.
 machine_with "$REPO/examples/tpuv6e/machine.yml" > "$BUILD/tpuv6e-128.yml"
+on_gem5 mxu_lower mxu_lower "$HERE/mxu.yml"
+report "exit ${rc[mxu_lower]}, pops $(lines mxu_lower "commit vpop:")" "exit 0, pops 6" \
+  "three products of eight rows whose outputs go to the lower half's queue alone (a vmatmul's [3]), queues of 8: only the lower halves are popped, and every product leaves the line"
+
 echo "-- matrix unit, 4 lanes, queues of 16: words of four int8 rows, tpu_mxu_int8_macs_per_pe 2 (the v6e's) and 1"
 on_gem5 mxu_int8 mxu_int8 "$BUILD/tpuv6e-mxu-16.yml"
 report "exit ${rc[mxu_int8]}, TPUV6E_MXU rows $(unit_stat mxu_int8 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_int8 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8 TPUV6E_MXU active_cycles)" \
@@ -85,6 +89,22 @@ on_gem5 int8-3 mxu_int8 "$BUILD/tpuv6e-int8-3.yml"
 why=$(grep -Fc "tpuv6e: machine description: tpu_mxu_int8_macs_per_pe: '3' is not 1 or 2: an int8 row a cycle is the work of one or two 16-bit rows" \
   "$BUILD/tpuv6e-int8-3.gem5.log")
 report "exit ${rc[int8-3]}, reason given $why" "exit 1, reason given 1" "gem5 stops on tpu_mxu_int8_macs_per_pe: 3"
+
+echo "-- matrix unit, 4 lanes, queues of 16: words of four 8-bit floats, tpu_mxu_fp8_rows_a_cycle 4 (the v6e's) and 2"
+on_gem5 mxu_fp8 mxu_fp8 "$BUILD/tpuv6e-mxu-16.yml"
+report "exit ${rc[mxu_fp8]}, TPUV6E_MXU rows $(unit_stat mxu_fp8 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_fp8 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_fp8 TPUV6E_MXU active_cycles)" \
+  "exit 0, TPUV6E_MXU rows 8, rows_in_flight 240, active_cycles 18" \
+  "mxu_int8.S's words as E4M3: the sixteen rows enter a word of four a cycle, as int8's, so the line is busy 4 + 15 - 1 cycles"
+machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_fp8_rows_a_cycle: 2' > "$BUILD/tpuv6e-fp8-2.yml"
+on_gem5 mxu_fp8-2 mxu_fp8 "$BUILD/tpuv6e-fp8-2.yml"
+report "exit ${rc[mxu_fp8-2]}, TPUV6E_MXU rows $(unit_stat mxu_fp8-2 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_fp8-2 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_fp8-2 TPUV6E_MXU active_cycles)" \
+  "exit 0, TPUV6E_MXU rows 16, rows_in_flight 240, active_cycles 22" \
+  "tpu_mxu_fp8_rows_a_cycle: 2: the sixteen rows enter two a cycle, a 16-bit word's rate, so the line is busy 8 + 15 - 1 cycles"
+machine_with "$BUILD/tpuv6e-128.yml" 'tpu_mxu_fp8_rows_a_cycle: 3' > "$BUILD/tpuv6e-fp8-3.yml"
+on_gem5 fp8-3 mxu_fp8 "$BUILD/tpuv6e-fp8-3.yml"
+why=$(grep -Fc "tpuv6e: machine description: tpu_mxu_fp8_rows_a_cycle: '3' is not 2 or 4: 8-bit floats enter at a 16-bit word's rate or a word of four a cycle" \
+  "$BUILD/tpuv6e-fp8-3.gem5.log")
+report "exit ${rc[fp8-3]}, reason given $why" "exit 1, reason given 1" "gem5 stops on tpu_mxu_fp8_rows_a_cycle: 3"
 
 on_gem5 mxu_rate mxu_rate "$BUILD/tpuv6e-mxu-16.yml"
 queues=$(grep -o "input queue [0-9]*" "$BUILD/tpuv6e-mxu_rate.gem5.log" | cut -d' ' -f3 | tr '\n' ' ')
@@ -146,6 +166,15 @@ eup4=$(said sfu-4 "issue sfu_pop: 1 cycles after the last issue, 0 in flight, in
   "commit sfu_pop: 13 cycles after its issue")
 report "exit ${rc[sfu]} ${rc[sfu-4]}, lines $eup of 4, $eup4 of 2" "exit 0 0, lines 4 of 4, 2 of 2" \
   "the push queues its eight registers in one cycle (it commits a cycle after its issue; the pop enters insns() the next cycle, input queue 8) and they enter the EUP one a cycle, each leaving tpu_sfu_latency_cycles later, so the pop commits 8 + 10 + 1 cycles after its issue, and 8 + 4 + 1 with a latency of 4"
+
+echo "-- cross-lane units, 128 lanes: folds of eight closed at their push, on xlu0 and xlu1, then both on xlu0"
+machine_with "$BUILD/tpuv6e-128.yml" 'cp_trace: 1' > "$BUILD/tpuv6e-xlu.yml"
+on_gem5 xlu_units xlu_units "$BUILD/tpuv6e-xlu.yml"
+units=$(said xlu_units "issue xlu1_push_reduce: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0" \
+  "issue xlu1_pop: 0 cycles after the last issue, 1 in flight, input queue 8, output queue 0")
+report "exit ${rc[xlu_units]}, lines $units, commits $(commits xlu_units '[a-z0-9_]*')" \
+  "exit 0, lines 2, commits xlu_push_reduce:1 xlu1_push_reduce:1 xlu_pop:28 xlu1_pop:28 xlu_push_reduce:1 xlu_push_reduce:1 xlu_pop:27 xlu_pop:34" \
+  "a fold with [3] goes to xlu1 and one without to xlu0, issued in one cycle, each unit taking its eight elements one a cycle (512 bytes a cycle) through 10 stages: both pops (rs2 0 and 1) commit in one cycle, 28 after their issue; the same folds both on xlu0 are issued a cycle apart and the second's elements enter behind the first's: its pop commits 8 cycles after the first's"
 
 echo "-- the machine PyTorchSim measures on (examples/tpuv6e/gem5)"
 

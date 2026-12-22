@@ -67,6 +67,32 @@
     mxu_pop k_mxu_pop_32
     mxu_pop k_mxu_pop_32_a1, 1
 
+# A sum of f32 across the lanes closed at its push (xlu_push_reduce, sf.vc.ivv 2, field 17: sum, [4]), on xlu1 when
+# [3] is set (25); and a pop (sf.vc.v.i 1) of the unit in rs2.
+.macro xlu_sum name, field
+    .globl \name
+\name:
+    vsetvli t0, a2, e32, m8, ta, ma
+    vle32.v v8, (a0)
+    sf.vc.ivv 0x2, v24, v8, \field-32
+    mv      a0, t0
+    ret
+.endm
+.macro xlu_pop name, unit
+    .globl \name
+\name:
+    vsetvli t0, a2, e32, m8, ta, ma
+    vle32.v v16, (a1)
+    sf.vc.v.i 0x1, \unit, v16, 4
+    vse32.v v16, (a1)
+    mv      a0, t0
+    ret
+.endm
+    xlu_sum k_xlu0_sum_last, 17
+    xlu_sum k_xlu1_sum_last, 25
+    xlu_pop k_xlu0_pop, 0
+    xlu_pop k_xlu1_pop, 1
+
     .section .rodata
     .p2align 3
     .quad __start_pytorchsim_compute_kernel
