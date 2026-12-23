@@ -147,7 +147,7 @@ Every key is required: a machine description that leaves one out is refused at `
 | `vpu_num_lanes` | 1 to 65535 | result slots of an exchange |
 | `tpu_xlu_bytes_per_cycle` | at least `vpu_num_lanes x 4`, one 32-bit element | rate = `bytes / (vpu_num_lanes * bits / 8)` elements a cycle, into the stages and out to the pops; group size is `gcd(vl, rate)` |
 | `tpu_xlu_issue_width` | at least 1 | width of `issue_`, and `insns()` is 2W deep taking W a cycle |
-| `tpu_xlu_units` | 1 to 4 | numbered units only (libtpuv6e.so), unread on the single-XLU models: the XLUs the machine has; a push or pop reaching a unit numbered past it is a `fail()` |
+| `tpu_xlu_units` | 2 | numbered units only (libtpuv6e.so), unread on the single-XLU models: a `ParamError` at `configure` unless it is the model's `Xlu::UNITS`, 2 |
 
 A refused value is a `cp::ParamError` thrown by `configure` (`src/cp.cc`), which stops the run before anything is
 issued.
@@ -162,7 +162,7 @@ issued.
   An element is counted for L cycles.
 
 A push of 5 32-bit elements on 4 lanes through 3 stages reads 80 and 15 (`tests/tpu/ports.cc`). `tests/stats/run.sh` lists them; the
-names are `TPUV3_XLU` and `TPUV6E_XLU` to `TPUV6E_XLU3` on those machines, pinned at `tests/tpuv3/ports.cc` and
+names are `TPUV3_XLU` and `TPUV6E_XLU` and `TPUV6E_XLU1` on those machines, pinned at `tests/tpuv3/ports.cc` and
 `tests/tpuv6e/ports.cc`. `issue_` limits starts a cycle; no queue, port or pipeline is a statistic.
 
 ### Behaviour worth knowing
@@ -179,7 +179,7 @@ names are `TPUV3_XLU` and `TPUV6E_XLU` to `TPUV6E_XLU3` on those machines, pinne
   prefix `tpu: ` (`machine.hpp`). Sfu, Xlu, Misc and the MXU use it for their refusals.
 - `examples/tpu/tpu.cc` builds one `cp::Model` named `tpu` of three units, `SFU`, `MISC` and `XLU`, and registers it
   (`tpu.cc`). tpuv3 and tpuv6e assemble their own with names prefixed `TPUV3_` and `TPUV6E_`
-  (`examples/tpuv3/tpuv3.cc`, `examples/tpuv6e/tpuv6e.cc`); tpuv6e has four numbered XLUs, `TPUV6E_XLU` and `TPUV6E_XLU1` to `TPUV6E_XLU3`.
+  (`examples/tpuv3/tpuv3.cc`, `examples/tpuv6e/tpuv6e.cc`); tpuv6e has two numbered XLUs, `TPUV6E_XLU` and `TPUV6E_XLU1`.
 - **The trace** (ENGINE §7) is in the framework. `cp_trace: 1` makes `Model::issue` print
   `[cp] issue <name>: the first` or `<N> cycles after the last issue, <M> in flight`, then the owning unit's
   `trace_queues` fragment (`src/cp.cc`). `Model::commit` prints

@@ -63,10 +63,6 @@ int main(int argc, char **argv) {
                                 {"TPUV6E_XLU", "elements_in_flight", 0},
                                 {"TPUV6E_XLU1", "bytes_in", 16},
                                 {"TPUV6E_XLU1", "elements_in_flight", 0},
-                                {"TPUV6E_XLU2", "bytes_in", 16},
-                                {"TPUV6E_XLU2", "elements_in_flight", 0},
-                                {"TPUV6E_XLU3", "bytes_in", 16},
-                                {"TPUV6E_XLU3", "elements_in_flight", 0},
                                 {"TPUV6E_MXU", "rows", 2},
                                 {"TPUV6E_MXU", "rows_in_flight", 0},
                                 {"TPUV6E_MXU", "active_cycles", 0}};
@@ -84,7 +80,7 @@ int main(int argc, char **argv) {
     const cp_stat *s = m->stat(self, counters + e);
     ok = !strcmp(s->group, "committed") && !strcmp(s->name, m->encodings[e].name) && !s->capacity;
   }
-  printf("%s  model tpuv6e: %zu counters (TPUV6E_SFU/MISC.instructions, TPUV6E_XLU/XLU1/XLU2/XLU3.bytes_in, TPUV6E_MXU.rows of capacity "
+  printf("%s  model tpuv6e: %zu counters (TPUV6E_SFU/MISC.instructions, TPUV6E_XLU/XLU1.bytes_in, TPUV6E_MXU.rows of capacity "
          "2, the _in_flight counts and TPUV6E_MXU.active_cycles) in the model's order; then one commit count per "
          "encoding\n",
          ok ? "PASS" : "FAIL", counters);

@@ -106,4 +106,12 @@ on_model xlu_units -- xlu_units; rc=$?
 if [ "$rc" = 0 ] && grep -Fxq "xlu_units: all pass" "$OUT/xlu_units.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  a fold closed at its push on xlu0 and on xlu1 (xlu_push_reduce's field [3] and [4]), popped from each unit (rs2), xlu1 first: $(tail -n1 "$OUT/xlu_units.out") (exit $rc)"
 
+# A machine whose tpu_xlu_units is not the model's two is refused at configure.
+for n in 1 3; do
+  machine_with "$MACHINE/machine.yml" "tpu_xlu_units: $n" > "$OUT/machine-xlu$n.yml"
+  MACHINE_YML="$OUT/machine-xlu$n.yml" on_model "xlu-units-$n" -- xlu_units; rc=$?
+  if [ "$rc" != 0 ] && grep -Fq "tpu_xlu_units: '$n' is not 2: the model holds two XLUs" "$OUT/xlu-units-$n.err"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+  echo "  refused: tpu_xlu_units: $n is not 2, the model's XLUs (exit $rc)"
+done
+
 exit $failed

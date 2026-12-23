@@ -3,7 +3,7 @@
 A TPU v6e as one model: `libtpuv6e.so`, model name `tpuv6e`.
 
 It has seven units. Six of them are the tpu example's units, shared as they
-are: the EUP's unit, the one-cycle instructions and four numbered cross-lane
+are: the EUP's unit, the one-cycle instructions and two numbered cross-lane
 units ([`examples/tpu/README.md`](../tpu/README.md) says how they work). The
 seventh is the matrix unit `tpu::Mxu` (`examples/tpu/mxu.hpp`) in the v6e's
 shape, which the tpu model does not have.
@@ -23,7 +23,7 @@ flowchart LR
   cpu["CPU<br/>gem5 Minor or Spike"] -->|"custom-1, custom-2"| m["libtpuv6e.so<br/>Tpuv6e (cp::Model)"]
   m --> sfu["TPUV6E_SFU<br/>sfu_push, sfu_pop"]
   m --> misc["TPUV6E_MISC<br/>vlane_idx, compute, pack, unpack<br/>mvin, mvout, the DMA's"]
-  m --> xlu["TPUV6E_XLU .. TPUV6E_XLU3<br/>xlu_push, xlu_set_pattern,<br/>xlu_push_reduce, xlu_pop"]
+  m --> xlu["TPUV6E_XLU, TPUV6E_XLU1<br/>xlu_push, xlu_set_pattern,<br/>xlu_push_reduce, xlu_pop"]
   m --> mxu["TPUV6E_MXU<br/>vmatprep, vmatpush,<br/>vmatmul, vpop"]
 ```
 
@@ -42,8 +42,8 @@ units as members. Each is built with the name its statistics report
 
 - `tpu::Sfu` (`examples/tpu/sfu.hpp`), reported as `TPUV6E_SFU`;
 - `tpu::Misc` (`examples/tpu/misc.hpp`), reported as `TPUV6E_MISC`;
-- four `tpu::Xlu` (`examples/tpu/xlu.hpp`), numbered 0 to 3 and reported as
-  `TPUV6E_XLU`, `TPUV6E_XLU1`, `TPUV6E_XLU2` and `TPUV6E_XLU3`. A push names its
+- two `tpu::Xlu` (`examples/tpu/xlu.hpp`), numbered 0 and 1 and reported as
+  `TPUV6E_XLU` and `TPUV6E_XLU1`. A push names its
   unit in rd[3:0], a pop in rs2;
 - `tpu::Mxu` (`examples/tpu/mxu.hpp`), reported as `TPUV6E_MXU`.
 
@@ -62,17 +62,17 @@ tpu_mxu_word_a_cycle: 1
 tpu_mxu_int8_macs_per_pe: 2
 ```
 
-The machine must state `tpu_xlu_units`, how many of the four XLUs it has (1 to
-4); without it the run stops before anything is issued, and a push or pop
-naming a unit past it is a `fail`.
+The machine must state `tpu_xlu_units: 2`, the model's XLU count (the compiler
+reads it to spread lane reduces over them); without it, or with another number,
+the run stops before anything is issued.
 
 gem5 reports each unit's counters (`cp::Model::counters`, `src/cp.cc`):
 `TPUV6E_SFU.instructions`, `TPUV6E_MISC.instructions`, `bytes_in` and
-`elements_in_flight` of each of `TPUV6E_XLU` to `TPUV6E_XLU3`, `TPUV6E_MXU.rows`, `rows_in_flight` and
+`elements_in_flight` of each of `TPUV6E_XLU` and `TPUV6E_XLU1`, `TPUV6E_MXU.rows`, `rows_in_flight` and
 `active_cycles`. A unit's widths, `insns()`, queues and pipelines are no
 statistic. The order you see them in depends on who lists them:
 
-- The descriptor's statistics are in the model's order: SFU, MISC, XLU, XLU1, XLU2, XLU3, MXU, then one
+- The descriptor's statistics are in the model's order: SFU, MISC, XLU, XLU1, MXU, then one
   commit count per encoding; each entry carries its capacity.
   `tests/tpuv6e/ports.cc` reads it with no simulator.
 - gem5's `stats.txt` sorts the groups by name. Lines from the `mxu.S` run
