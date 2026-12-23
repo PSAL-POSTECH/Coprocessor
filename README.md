@@ -508,7 +508,9 @@ never sees the file:
   ([`examples/machine_description.py`](examples/machine_description.py)) and
   passes keys and values as parameters, so gem5 parses no file.
 
-`config.get("key")` returns a top-level scalar **as written**, with no typing,
+A key whose value is a one-level mapping of scalars, `key: {a: 1, b: 2}` (flow or
+block), is handed over as one entry per member, named `key.a` and `key.b`; a
+deeper or non-scalar member is refused at load. `config.get("key")` returns a top-level scalar **as written**, with no typing,
 or nothing (`nullptr`) when it is absent. This is what both simulators hand
 the test model for each line of
 [`tests/contract/values.yml`](tests/contract/values.yml)
@@ -526,7 +528,7 @@ quoted_null: "null"   ->  <null>
 quoted_tilde: '~'     ->  <~>
 leading_zero: 010     ->  <010>       the text, not a number
 spaced: 8 cycles      ->  <8 cycles>
-nested: {a: 1}        ->  absent      not a scalar
+nested: {a: 1}        ->  absent      not a scalar; nested.a is <1>
 listed: [1, 2]        ->  absent      not a scalar
 ---
 not_in_the_file: 9    ->  absent      only the first document counts

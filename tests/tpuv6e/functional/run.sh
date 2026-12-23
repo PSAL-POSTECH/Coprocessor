@@ -75,7 +75,11 @@ refused held-kind "tpu: vmatmul: words of E4M3, and the vmatprep before it held 
 
 on_model mxu-lower -- mxu lower; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
-echo "  products whose outputs go to the lower half's queue alone (a vmatmul's [3]), three of eight rows, only the lower halves popped: $(tail -n1 "$OUT/mxu-lower.out") (exit $rc)"
+echo "  products of weights with lower columns only, whose outputs go to the lower half's queue alone, three of eight rows, only the lower halves popped: $(tail -n1 "$OUT/mxu-lower.out") (exit $rc)"
+
+on_model mxu-masked -- mxu masked; rc=$?
+if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  a masked vmatprep (sf.vc.xv, rs1 the rows live) of the upper columns with the bound at 0, inside the register, at its rows and past them: the rows at and past it are zero, as the formula says: $(tail -n1 "$OUT/mxu-masked.out") (exit $rc)"
 
 on_model mxu-e4m3 -- mxu e4m3; rc=$?
 if [ "$rc" = 0 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
@@ -88,6 +92,10 @@ refused e5m2-format "tpu: vmatprep: rd[4] names E5M2, and format 3 is no 8-bit f
 refused singles-prep "tpu: vmatprep: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
 refused singles-push "tpu: vmatpush: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
 refused singles-matmul "tpu: vmatmul: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16"
+
+# A machine whose tpu_mxu_macs_per_pe has no fp8 has no 8-bit float operand: its words are refused.
+machine_with "$MACHINE/machine.yml" 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 2}' > "$OUT/machine-no-fp8.yml"
+MACHINE_YML="$OUT/machine-no-fp8.yml" refused e4m3 "tpu_mxu_macs_per_pe has no fp8, so the machine has no operand format 2"
 
 echo "-- the matrix unit with tpu_mxu_units: 2"
 machine_with "$MACHINE/machine.yml" 'tpu_mxu_units: 2' > "$OUT/machine-mxu2.yml"

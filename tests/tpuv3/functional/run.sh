@@ -27,7 +27,7 @@ for width in 4 8; do
 done
 # The machine of tests/tpu/functional, whose matrix unit is the v6e's, with the v3's: an operand one register, a row a
 # cycle, one MXU slot, its line 2 x 4 - 1 cycles. With 8 lanes: mxu-8 is built for it.
-V3=('tpu_mxu_registers: 1' 'tpu_mxu_issue_slots: 1' 'tpu_mxu_word_a_cycle: 0' 'tpu_mxu_int8_macs_per_pe: 1')
+V3=('tpu_mxu_registers: 1' 'tpu_mxu_issue_slots: 1' 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 1}')
 machine_with "$MACHINE/machine.yml" "${V3[@]}" 'tpu_mxu_delay_cycles: 7' > "$OUT/machine.yml"
 machine_with "$OUT/machine.yml" 'vpu_num_lanes: 8' 'tpu_mxu_delay_cycles: 15' 'tpu_xlu_bytes_per_cycle: 32' > "$OUT/machine-8.yml"
 

@@ -10,5 +10,9 @@
 [config] spaced = <8 cycles>
 [config] nested is absent
 [config] listed is absent
+[config] nested.a = <1>
+[config] block.x = <3>
+[config] block.y = <4>
+[config] block.gap is absent
 [config] not_in_the_file is absent
 [config] f16_to_f32(0x3c00) = 0x0badc0de

@@ -72,39 +72,60 @@ machine_with "$HERE/mxu.yml" 'tpu_mxu_queue_entries: 16' > "$BUILD/tpuv6e-mxu-16
 machine_with "$REPO/examples/tpuv6e/machine.yml" > "$BUILD/tpuv6e-128.yml"
 on_gem5 mxu_lower mxu_lower "$HERE/mxu.yml"
 report "exit ${rc[mxu_lower]}, pops $(lines mxu_lower "commit vpop:")" "exit 0, pops 6" \
-  "three products of eight rows whose outputs go to the lower half's queue alone (a vmatmul's [3]), queues of 8: only the lower halves are popped, and every product leaves the line"
+  "three products of eight rows whose weights hold lower columns only, so their outputs go to the lower half's queue alone, queues of 8: only the lower halves are popped, and every product leaves the line"
 
-echo "-- matrix unit, 4 lanes, queues of 16: words of four int8 rows, tpu_mxu_int8_macs_per_pe 2 (the v6e's) and 1"
+echo "-- matrix unit, 4 lanes, queues of 16: words of four int8 rows, tpu_mxu_macs_per_pe int8 2 (the v6e's) and 1"
 on_gem5 mxu_int8 mxu_int8 "$BUILD/tpuv6e-mxu-16.yml"
 report "exit ${rc[mxu_int8]}, TPUV6E_MXU rows $(unit_stat mxu_int8 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_int8 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8 TPUV6E_MXU active_cycles)" \
   "exit 0, TPUV6E_MXU rows 8, rows_in_flight 240, active_cycles 18" \
-  "mxu.S's four words as int8: sixteen rows enter four a cycle, so the line is busy 4 + 15 - 1 cycles as for mxu.S's eight bfloat16 rows; rows counts a word's entry as two, the 16-bit rate the counter's capacity is, so rows over capacity is the same 4 cycles"
-machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_int8_macs_per_pe: 1' > "$BUILD/tpuv6e-int8-1.yml"
+  "mxu.S's four words as int8: sixteen rows enter four a cycle, so the line is busy 4 + 15 - 1 cycles as for mxu.S's eight bfloat16 rows; rows counts an entry as at most tpu_mxu_registers (2), the 16-bit rate the counter's capacity is, so rows over capacity is the same 4 cycles"
+machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 1, fp8: 1}' > "$BUILD/tpuv6e-int8-1.yml"
 on_gem5 mxu_int8-1 mxu_int8 "$BUILD/tpuv6e-int8-1.yml"
 report "exit ${rc[mxu_int8-1]}, TPUV6E_MXU rows $(unit_stat mxu_int8-1 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_int8-1 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_int8-1 TPUV6E_MXU active_cycles)" \
   "exit 0, TPUV6E_MXU rows 16, rows_in_flight 240, active_cycles 22" \
-  "tpu_mxu_int8_macs_per_pe: 1: the sixteen int8 rows enter two a cycle, a 16-bit word's rate, so the line is busy 8 + 15 - 1 cycles"
-machine_with "$BUILD/tpuv6e-128.yml" 'tpu_mxu_int8_macs_per_pe: 3' > "$BUILD/tpuv6e-int8-3.yml"
+  "tpu_mxu_macs_per_pe int8 1: the sixteen int8 rows enter two a cycle, a 16-bit format's rate, so the line is busy 8 + 15 - 1 cycles"
+machine_with "$BUILD/tpuv6e-128.yml" 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 3, fp8: 1}' > "$BUILD/tpuv6e-int8-3.yml"
 on_gem5 int8-3 mxu_int8 "$BUILD/tpuv6e-int8-3.yml"
-why=$(grep -Fc "tpuv6e: machine description: tpu_mxu_int8_macs_per_pe: '3' is not 1 or 2: an int8 row a cycle is the work of one or two 16-bit rows" \
+why=$(grep -Fc "tpuv6e: machine description: tpu_mxu_macs_per_pe.int8: '3' is not a number of multiply-accumulates a cycle" \
   "$BUILD/tpuv6e-int8-3.gem5.log")
-report "exit ${rc[int8-3]}, reason given $why" "exit 1, reason given 1" "gem5 stops on tpu_mxu_int8_macs_per_pe: 3"
+report "exit ${rc[int8-3]}, reason given $why" "exit 1, reason given 1" "gem5 stops on tpu_mxu_macs_per_pe int8 3 (two registers: 6 rows a cycle)"
 
-echo "-- matrix unit, 4 lanes, queues of 16: words of four 8-bit floats, tpu_mxu_fp8_rows_a_cycle 4 (the v6e's) and 2"
+echo "-- matrix unit, 4 lanes, queues of 16: words of four 8-bit floats, tpu_mxu_macs_per_pe fp8 1 (the v6e's) and 2"
 on_gem5 mxu_fp8 mxu_fp8 "$BUILD/tpuv6e-mxu-16.yml"
 report "exit ${rc[mxu_fp8]}, TPUV6E_MXU rows $(unit_stat mxu_fp8 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_fp8 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_fp8 TPUV6E_MXU active_cycles)" \
-  "exit 0, TPUV6E_MXU rows 8, rows_in_flight 240, active_cycles 18" \
-  "mxu_int8.S's words as E4M3: the sixteen rows enter a word of four a cycle, as int8's, so the line is busy 4 + 15 - 1 cycles"
-machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_fp8_rows_a_cycle: 2' > "$BUILD/tpuv6e-fp8-2.yml"
+  "exit 0, TPUV6E_MXU rows 16, rows_in_flight 240, active_cycles 22" \
+  "mxu_int8.S's words as E4M3: the sixteen rows enter two a cycle, bfloat16's rate, so the line is busy 8 + 15 - 1 cycles"
+machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 2, fp8: 2}' > "$BUILD/tpuv6e-fp8-2.yml"
 on_gem5 mxu_fp8-2 mxu_fp8 "$BUILD/tpuv6e-fp8-2.yml"
 report "exit ${rc[mxu_fp8-2]}, TPUV6E_MXU rows $(unit_stat mxu_fp8-2 TPUV6E_MXU rows), rows_in_flight $(unit_stat mxu_fp8-2 TPUV6E_MXU rows_in_flight), active_cycles $(unit_stat mxu_fp8-2 TPUV6E_MXU active_cycles)" \
-  "exit 0, TPUV6E_MXU rows 16, rows_in_flight 240, active_cycles 22" \
-  "tpu_mxu_fp8_rows_a_cycle: 2: the sixteen rows enter two a cycle, a 16-bit word's rate, so the line is busy 8 + 15 - 1 cycles"
-machine_with "$BUILD/tpuv6e-128.yml" 'tpu_mxu_fp8_rows_a_cycle: 3' > "$BUILD/tpuv6e-fp8-3.yml"
-on_gem5 fp8-3 mxu_fp8 "$BUILD/tpuv6e-fp8-3.yml"
-why=$(grep -Fc "tpuv6e: machine description: tpu_mxu_fp8_rows_a_cycle: '3' is not 2 or 4: 8-bit floats enter at a 16-bit word's rate or a word of four a cycle" \
-  "$BUILD/tpuv6e-fp8-3.gem5.log")
-report "exit ${rc[fp8-3]}, reason given $why" "exit 1, reason given 1" "gem5 stops on tpu_mxu_fp8_rows_a_cycle: 3"
+  "exit 0, TPUV6E_MXU rows 8, rows_in_flight 240, active_cycles 18" \
+  "tpu_mxu_macs_per_pe fp8 2: the sixteen rows enter four a cycle, so the line is busy 4 + 15 - 1 cycles"
+machine_with "$BUILD/tpuv6e-mxu-16.yml" 'tpu_mxu_macs_per_pe: {bf16: 1, int8: 2}' > "$BUILD/tpuv6e-no-fp8.yml"
+on_gem5 mxu_fp8-none mxu_fp8 "$BUILD/tpuv6e-no-fp8.yml"
+why=$(grep -Fc "tpu_mxu_macs_per_pe has no fp8, so the machine has no operand format 2" "$BUILD/tpuv6e-mxu_fp8-none.gem5.log")
+report "exit ${rc[mxu_fp8-none]}, reason given $why" "exit 1, reason given 1" "a machine whose tpu_mxu_macs_per_pe has no fp8 refuses an 8-bit float operand"
+
+echo "-- matrix unit: a masked vmatprep (sf.vc.xv, rs1 the rows live) as an ordinary one's slots and cycles"
+# masked_trace <name> <format field> <pop field> <masked sf.vc.xv p, or "" for the ordinary vmatprep> <bound>
+masked_trace() {
+  local prep="sf.vc.iv  0x2, 0x0, v1, $2"
+  [ -n "$4" ] && prep="sf.vc.xv  $4, 0x0, v1, a5"
+  sed -e "s/@PREP@/$prep/" -e "s/@BOUND@/$5/" -e "s/@F@/$2/" -e "s/@PUSH@/$(($2 + 8))/" -e "s/@INPUTS@/$(($2 + 4))/" \
+    -e "s/@LOW@/$3/" -e "s/@HIGH@/$(($3 + 4))/" "$HERE/mxu_masked.S" > "$BUILD/tpuv6e-$1.S"
+  rv_program "$BUILD/tpuv6e-$1.S" "$BUILD/tpuv6e-$1" || { echo "FAIL  $1.S does not build"; exit 2; }
+  on_gem5 "$1" "$1" "$BUILD/tpuv6e-mxu-16.yml"
+}
+for format in "bfloat16 3 0 0x2" "int8 1 1 0x3" "float8 2 0 0x1"; do
+  read -r name field pop xv <<< "$format"
+  masked_trace "plain_$name" "$field" "$pop" "" 0
+  for bound in 0 1 100; do
+    masked_trace "masked_${name}_$bound" "$field" "$pop" "$xv" "$bound"
+    same=$(cmp -s <(grep '^\[cp\]' "$BUILD/tpuv6e-plain_$name.gem5.log") \
+      <(grep '^\[cp\]' "$BUILD/tpuv6e-masked_${name}_$bound.gem5.log" | sed 's/vmatprep_msk_[a-z0-9]*/vmatprep/g') && echo same || echo different)
+    report "exit ${rc[plain_$name]} and ${rc[masked_${name}_$bound]}, traces $same" "exit 0 and 0, traces same" \
+      "$name: the masked vmatprep with its bound $bound (a5) issues and commits as the ordinary one"
+  done
+done
 
 on_gem5 mxu_rate mxu_rate "$BUILD/tpuv6e-mxu-16.yml"
 queues=$(grep -o "input queue [0-9]*" "$BUILD/tpuv6e-mxu_rate.gem5.log" | cut -d' ' -f3 | tr '\n' ' ')

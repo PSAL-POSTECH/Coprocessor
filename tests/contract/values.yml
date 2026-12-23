@@ -16,6 +16,10 @@ leading_zero: 010
 spaced: 8 cycles
 nested: {a: 1}
 listed: [1, 2]
+block:
+  x: 3
+  y: "4"
+  gap:
 ---
 plain: 9
 not_in_the_file: 9

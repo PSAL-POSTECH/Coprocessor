@@ -13,7 +13,7 @@ using Insn = cp_insn;
 
 constexpr const char *KEYS[] = {"plain",        "quoted",     "empty",        "tilde",  "null_word", "quoted_empty",
                                 "quoted_null",  "quoted_tilde", "leading_zero", "spaced", "nested",    "listed",
-                                "not_in_the_file"};
+                                "nested.a", "block.x", "block.y", "block.gap", "not_in_the_file"};
 
 class Reports : public cp_test::PlainModel {
  public:
