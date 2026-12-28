@@ -47,6 +47,7 @@ class Sfu : public cp::Unit {
   struct Register {
     uint32_t count = 0;
     uint32_t stride = 0;
+    uint32_t bits = 32;         // of an element: 16 is bf16, computed in f32 and rounded at the end
     std::vector<float> values;
   };
 
@@ -142,6 +143,10 @@ class Sfu : public cp::Unit {
     for (; moved_ < registers && output_.length(); moved_++) {
       const Register row = output_.pop();
       if (functional()) {
+        if (row.bits != in.sew_bits) {
+          fail(in, message("sfu_pop: elements of %u bits of a result of %u-bit ones", in.sew_bits, row.bits));
+          return true;
+        }
         const cp::ExecContext &ctx = this->ctx();
         store(ctx, in, moved_, row);
       }
@@ -158,31 +163,43 @@ class Sfu : public cp::Unit {
   // Register j of vs2's group through f = PUSHED[the field at 11:7], up to vl (0 is 2^x, the v6e's
   // vpow2, so a push of x * log2(e) is exp).
   static Register compute(const cp::ExecContext &ctx, const Insn &in, uint32_t j) {
-    const uint32_t per = ctx.vlen_bits() / 32;
+    const uint32_t per = ctx.vlen_bits() / in.sew_bits;
     const uint32_t from = j * per;
     const uint32_t to = std::min(in.vl, from + per);
     const uint32_t vs = cp::rs2(in);
     Register out;
     out.count = to > from ? to - from : 0;
     out.stride = per;
+    out.bits = in.sew_bits;
     out.values.resize(size_t{ctx.num_lanes()} * per);
+    std::vector<float> wide(in.sew_bits == 16 ? per : 0);
     for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
-      PUSHED[cp::rd(in)](ctx.vreg<float>(lane, vs) + from, out.values.data() + size_t{lane} * per,
-                         out.count);
+      const float *src = wide.data();
+      if (in.sew_bits == 16) {
+        std::transform(ctx.vreg<uint16_t>(lane, vs) + from, ctx.vreg<uint16_t>(lane, vs) + from + out.count,
+                       wide.begin(), bf16_to_float);
+      } else {
+        src = ctx.vreg<float>(lane, vs) + from;
+      }
+      PUSHED[cp::rd(in)](src, out.values.data() + size_t{lane} * per, out.count);
     }
     return out;
   }
 
   // Register j of vd's group from a buffer, up to vl.
   static void store(const cp::ExecContext &ctx, const Insn &in, uint32_t j, const Register &got) {
-    const uint32_t from = j * (ctx.vlen_bits() / 32);
+    const uint32_t from = j * (ctx.vlen_bits() / in.sew_bits);
     if (!got.count) {
       return;
     }
     const uint32_t n = std::min(got.count, in.vl > from ? in.vl - from : 0);
     for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
-      std::copy_n(got.values.data() + size_t{lane} * got.stride, n,
-                  ctx.vreg_mut<float>(lane, cp::rd(in)) + from);
+      const float *src = got.values.data() + size_t{lane} * got.stride;
+      if (in.sew_bits == 16) {
+        std::transform(src, src + n, ctx.vreg_mut<uint16_t>(lane, cp::rd(in)) + from, float_to_bf16);
+      } else {
+        std::copy_n(src, n, ctx.vreg_mut<float>(lane, cp::rd(in)) + from);
+      }
     }
   }
 
@@ -214,8 +231,8 @@ class Sfu : public cp::Unit {
   }
 #endif
 
-  // sfu_push and sfu_pop compute 32-bit elements only.
-  static bool supported(const cp_insn &in) { return in.sew_bits == 32; }
+  // sfu_push and sfu_pop take f32, and bf16 where an element has 16 bits: a register either way.
+  static bool supported(const cp_insn &in) { return in.sew_bits == 32 || in.sew_bits == 16; }
 
   static uint32_t form(const cp_insn &in) { return in.bits & FUNCTION; }
 

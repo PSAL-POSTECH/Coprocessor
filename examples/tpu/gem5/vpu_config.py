@@ -278,6 +278,7 @@ CORE = (
     ("vpu_store_buffer_entries", "executeLSQStoreBufferSize"),
     ("vpu_lsq_request_entries", "executeLSQRequestsQueueSize"),
     ("vpu_vset_stall_cycles", "vsetStallCycles"),
+    ("vpu_vset_same_cycle", "vsetSameCycle"),
 )
 
 def vpu(value, pool):

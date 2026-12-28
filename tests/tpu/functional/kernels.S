@@ -19,17 +19,17 @@
     eup_run k_eup_run_\field\()_32, \field
 .endr
 
-# A push of 16-bit and of 64-bit elements, which the unit does not compute.
-.macro eup_push_wide name, sew
+# A push of bf16 elements, and of 64-bit ones, which the unit does not compute.
+.macro eup_push_wide name, sew, lmul=m8
     .globl \name
 \name:
-    vsetvli t0, a2, e\sew, m8, ta, ma
+    vsetvli t0, a2, e\sew, \lmul, ta, ma
     vle\sew\().v v8, (a0)
     sf.vc.vv 0x3, 0x0, v8, v8
     mv      a0, t0
     ret
 .endm
-    eup_push_wide k_eup_push_16, 16
+    eup_push_wide k_eup_push_16, 16, m4
     eup_push_wide k_eup_push_64, 64
 
 # The EUP: a push of f(x) of the source, f the field (0 2^x, 1 erf, 2 tanh, 3 sin, 4 cos, 5 log, 6 atan, 7 log2, 8 rcp), and a pop
@@ -63,6 +63,13 @@ k_eup_pop_32:
     vsetvli t0, a2, e32, m8, ta, ma
     sf.vc.v.x 0x3, 0x0, v16, zero
     vse32.v v16, (a1)
+    mv      a0, t0
+    ret
+    .globl k_eup_pop_16
+k_eup_pop_16:
+    vsetvli t0, a2, e16, m4, ta, ma
+    sf.vc.v.x 0x3, 0x0, v16, zero
+    vse16.v v16, (a1)
     mv      a0, t0
     ret
 
@@ -221,6 +228,7 @@ k_unpack_b11:
     cross_fold k_cross_fold_max_16, 0, 16, m4
     cross_fold k_cross_fold_min_16, 2, 16, m4
     cross_fold k_cross_fold_sum_16, 1, 16, m4
+    cross_fold k_cross_fold_argmax_16, 3, 16, m4
 # [4] of the field: the push closes its tile.
     cross_fold k_cross_fold_max_last, 16-32
     cross_fold k_cross_fold_sum_last, 17-32

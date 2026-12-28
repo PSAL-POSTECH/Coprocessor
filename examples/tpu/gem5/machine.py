@@ -179,12 +179,16 @@ def banked_scratchpad(system, value):
     system.mem_ctrls = multi_banked_spm.get_ctrls()
 
 # multiport_scratchpad <system> <value>: a scratchpad of one MultiPortScratchpad. The CPU's data port goes to it directly (behind the bus one layer refuses a second
-# packet a bus cycle, noncoherent_xbar.cc:115, xbar.cc:197).
+# packet a bus cycle, noncoherent_xbar.cc:115, xbar.cc:197). A sublane holds a word of 32 bits of each row of a
+# register's width. An unmasked strided load reads a register's elements in one access, which takes as many load ports as
+# elements it has in its fullest sublane: one where the stride is an odd number of words.
 def multiport_scratchpad(system, value):
+    system.cpu.ArchISA.strided_load_one_access = True
     system.spad = MultiPortScratchpad(range=system.mem_ranges[0],
                                       load_ports=value("vpu_spad_load_ports", "load_ports"),
                                       store_ports=value("vpu_spad_store_ports", "store_ports"),
                                       access_ports=value("vpu_spad_access_ports", "access_ports"),
+                                      sublanes=value("vpu_vector_length_bits", "the CPU's VLEN") // 32,
                                       latency=value("vpu_spad_latency_cycles", "latency"))
     system.cpu.dcache_port = system.spad.port
     system.membus.mem_side_ports = system.spad.port

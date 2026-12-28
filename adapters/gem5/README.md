@@ -557,6 +557,11 @@ These are on the same branch but are not about the accelerator interface:
 - `SpmXBar`, a zero-latency bus for scratchpad memory.
 - `MultiPortScratchpad`: a memory with `load_ports`, `store_ports` and
   `access_ports` per cycle and a fixed latency (`src/mem/MultiPortScratchpad.py`).
+  A masked read takes as many load ports as words in its fullest of `sublanes`.
+- RISC-V: `strided_load_one_access` (`RiscvISA`), an unmasked strided load reads a
+  register in one access; off by default.
+- MinorCPU: `vsetSameCycle`, a vector instruction may issue in the cycle of the vset
+  before it; off by default.
 - MinorCPU: the memory issue limit holds back only memory references.
 - MinorCPU: the `unit` statistics of an FU ([Statistics](#8-statistics)).
 - m5ops: `resetstats`, `dumpstats` and `dumpresetstats` act at once and take
