@@ -15,34 +15,34 @@ semantics are in `docs/design/ENGINE.md` (§2 timing, §3 per-cycle order and vi
         input_  Queue<Element>  (tpu_xlu_input_entries)                             │
               │ the head's group of gcd(vl, rate) elements, one group a cycle (rate: tpu_xlu_bytes_per_cycle; a fold's tpu_xlu_fold_elements_per_cycle)
               ▼                                                                     │
-        stages_ Pipeline<Group> (tpu_xlu_fold_latency_cycles, 1)   a fold's / exchange's tile
-        moves_  Pipeline<Group> (tpu_xlu_move_latency_cycles, 1)   a move's tile (the tile's first push decides)
-              │ taken the cycle they are visible
-              ▼                                                                     │
-        buffer_ Queue<Elements> (65535)  ◄── the first pop takes the whole tile (box_.elements) at once
-              │ transform() on the functional host: one Result of `out` slots
+        buffer_ Queue<Elements> (65535)      stages_, moves_, exchanges_, exchanges16_  Pipeline<Group>
+              │                              (the kind's latency, 1): the group, as it enters buffer_; once a push's first
+              │                              group is past them, the push's elements are counted in passed_
+              │ make(): a closed tile all in buffer_, with room for its slots in output_
+              │ transform() on the functional host
               ▼
-        pipeline_   Pipeline<Result> (1, 1)
+        made_       one Result: slot i leaves once passed_ covers element i (past the elements, the last)
               ▼
         output_    Queue<Column>  (65535)  ── each pop takes its vl slots at once into vd
 ```
 
 Plain members: `box_` (the tile: kind, fold, operation, element and pattern-entry counts, the patterns), `pop_` (the
 started head pop), `left_` (result slots no pop has taken), `pattern_` and
-`pattern_width_` (the set pattern), `staged_` (elements in the stages) (`xlu.hpp`). Blocks are sized in
+`pattern_width_` (the set pattern), `made_` (the result whose slots are leaving), `staged_` (elements in
+the stages), `passed_` (of the pushes past them, not yet out) (`xlu.hpp`). Blocks are sized in
 `configure` (`xlu.hpp`); the unit's state is all plain data, so the framework's copy and restore apply
 (ENGINE §2.1).
 
 Order inside `cycle()` (`xlu.hpp`):
-1. `pipeline_`'s finished result enters `output_`, one slot per entry of the result;
-2. each of `stages_` and `moves_` hands its finished group to `buffer_`;
-3. one group from the head of `input_` enters its line (`moves_` if the element is a move's, else `stages_`);
+1. the groups past their stages leave their lines, and a push whose first group does is counted in `passed_`;
+2. one group from the head of `input_` enters `buffer_` and its kind's line, when that line may take it;
+3. the oldest closed tile's result is made when it can be, and its slots whose pushes have passed enter `output_`;
 4. the head of `insns()` is stepped, and each completed one leaves, until the head waits or `issue_` is used up;
 5. `elements_in_flight_.add(staged_)`.
 
-A finished group is taken in the cycle it is visible, unless one that entered before it is still in another line; `buffer_` keeps
-the order of the pushes. `buffer_` and `output_` are sized to
-the most one result holds, 65535 (`MAX_SLOTS`, `xlu.hpp`).
+A push passes its line once its first group has, taken in the cycle it is visible unless a push that entered before it is still in
+another line: the pushes pass in order. `buffer_` holds the most one result does, 65535 (`MAX_SLOTS`, `xlu.hpp`), and a result
+is made only when `output_` has room for all of it.
 
 ## 2. Each instruction's path
 
@@ -63,7 +63,8 @@ Everything is in program order: only the head of `insns()` works, and a pop at t
   - It updates `box_`, records pattern entries, pushes `vl` `Element` rows into `input_` (filled from `rs2` on the
     functional host) and completes in the same cycle (`xlu.hpp`). Issued at t, the head works at t + 1, so the
     rows are in `input_` from t + 2.
-  - The first push of a tile decides whether the tile goes through `moves_` (not a fold, no exchange bit) or `stages_`
+  - The first push of a tile decides whether the tile goes through `moves_` (not a fold, no exchange bit) or a fold's or
+    an exchange's line
     (`xlu.hpp`). The tile's last push decides the operation applied (`xlu.hpp`).
 - **`xlu_push` with `[4:3] = 3`** loads the "after" pattern: it spends 1 `issue_`, adds `vl` to `box_.after_entries`,
   reads the pattern from `rs2` on the functional host, and completes. No room in `input_` is needed
@@ -81,8 +82,10 @@ Everything is in program order: only the head of `insns()` works, and a pop at t
     counts, so this fault occurs on both hosts. It does not spend `issue_`.
   - At the start the pop updates `left_` and `box_`
     (`xlu.hpp`).
-  - A first pop with `pushed > 0` waits until `buffer_.length() >= pushed`, takes the whole tile, computes the result
-    on the functional host and pushes one `Result{out}` into `pipeline_` (`xlu.hpp`).
+  - The latency is each push's own, as libtpu's of an XLU op to its pop (123 cycles for a transpose of 32-bit elements,
+    97 of 16-bit, on a v6e): slot i of the result may be popped once the push of element i has passed the stages and
+    the tile is closed and all in `buffer_`. So the first pop of a transpose of 128 rows pushed 8 every 4 cycles does
+    not wait for the last push's latency.
   - Every pop then waits until its `vl` slots are all in `output_`, takes them at once (writing `vd` on the functional
     host, at element width 8, 16 or 32) and completes (`xlu.hpp`): one cycle, the latency libtpu gives a v6e XLU's
     result pop. The output passes `tpu_xlu_bytes_per_cycle` bytes a cycle (`out_bytes_`: what the pops took that it has
@@ -93,15 +96,15 @@ Everything is in program order: only the head of `insns()` works, and a pop at t
     `tpu: xlu pop: <vl> elements asked, <output_.size()> left` (`xlu.hpp`). The count includes slots not yet
     visible.
 
-Timing of a first pop that is already started when its tile completes: if the last group enters the stages in cycle e,
-the tile is visible in `buffer_` from e + L + 1 (L = the pipeline's latency), the pop takes it that cycle, its slots
-are poppable at e + L + 3, and the pop completes in that cycle (this follows from `xlu.hpp` and
+Timing of a pop that is already started: if the first element of the push of its last slot enters `buffer_` in cycle e and
+the tile's last element in cycle f, that slot enters `output_` at max(e + L, f + 1) (L = the line's latency) and the pop
+completes the cycle after (this follows from `xlu.hpp` and
 `include/cp/pipeline.hpp`). Tests that pin it, with a push of 2 followed by its pop, L = 3, one element a
-cycle in and out (`tpu_xlu_bytes_per_cycle: 512` on 128 lanes): the pop commits 8 cycles after its issue; with
-`tpu_xlu_bytes_per_cycle: 1024` (two 32-bit elements) 7; with `tpu_xlu_move_latency_cycles: 6` for a move 11, an exchange 8 (`tests/tpu/run.sh`). With `tpu_xlu_issue_width: 2` the pop is issued in the
-push's cycle, with the input queue still 0, and commits 9 after its own issue (`tests/tpu/run.sh`).
+cycle in and out (`tpu_xlu_bytes_per_cycle: 512` on 128 lanes): the pop commits 5 cycles after its issue; with
+`tpu_xlu_bytes_per_cycle: 1024` (two 32-bit elements) 5; with `tpu_xlu_move_latency_cycles: 6` for a move 8, an exchange 5 (`tests/tpu/run.sh`). With `tpu_xlu_issue_width: 2` the pop is issued in the
+push's cycle, with the input queue still 0, and commits 6 after its own issue (`tests/tpu/run.sh`).
 
-The push after a pop waits at the head until the pop ends (7 cycles in `tests/tpu/run.sh`); pops behind a pop
+The push after a pop waits at the head until the pop ends (4 cycles in `tests/tpu/run.sh`); pops behind a pop
 wait in `insns()` and complete from what is left (`tests/tpu/run.sh`).
 
 ### Faults and refusals

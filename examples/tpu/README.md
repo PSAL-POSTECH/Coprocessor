@@ -344,12 +344,13 @@ is timed as a black box: only how many elements go in and come out is timed,
 not how the tile moves inside. Its blocks ([xlu.hpp](xlu.hpp)):
 
 ```
-xlu_push ─► queue ─► [ stages | moves ] ─► buffer ══ first pop ══► line ─► out ─► xlu_pop
-            tpu_xlu_   tpu_xlu_fold_        holds     takes the      1 stage; the           takes
-            input_     latency_cycles /     any tile  whole tile,    whole result           vl, the rate
-            entries    tpu_xlu_move_                  computes it    is one entry           a cycle
-                       latency_cycles
-            tpu_xlu_bytes_per_cycle bytes enter the stages a cycle, and leave to the pops
+xlu_push ─► queue ───► buffer ══ closed tile ══► result ─► out ─► xlu_pop
+            tpu_xlu_   holds     computes it     slot i    tpu_xlu_   takes vl at once,
+            input_     any tile                  leaves    output_    the next pop once
+            entries                              then      entries    the rate passed them
+              └──────► [ stages | moves | exchanges ] ──────┘
+                       a push's latency, from its first element
+            tpu_xlu_bytes_per_cycle bytes enter the buffer a cycle, and leave to the pops
 ```
 
 Instructions wait in `insns()` in order; only the head works, and a start
@@ -358,17 +359,16 @@ spends one slot of `issue` (`tpu_xlu_issue_width` a cycle;
 
 - A push of `vl` elements, of any kind, waits at the head for room for all of
   them in the input queue ([xlu.hpp](xlu.hpp)), then puts them in
-  and completes. They enter the stages in groups of `gcd(vl, rate)`, one group
+  and completes. They enter the buffer in groups of `gcd(vl, rate)`, one group
   a cycle, where the rate is `tpu_xlu_bytes_per_cycle / (vpu_num_lanes
-  * bits / 8)` elements, a fold's `tpu_xlu_fold_elements_per_cycle` of its width, a move's tile through
-  `moves`, a fold's or an exchange's through `stages`
+  * bits / 8)` elements, a fold's `tpu_xlu_fold_elements_per_cycle` of its width, and the push passes the stages of
+  its kind (a fold's, a move's, an exchange's) from its first element on
   ([xlu.hpp](xlu.hpp)).
-- The first pop after pushes starts, waits until the whole tile is in the
-  buffer, takes it at once and computes the result (Spike). The result has one
-  slot per element, or `vpu_num_lanes` slots for an exchange
-  ([xlu.hpp](xlu.hpp)).
-- The whole result leaves together, through the output line of one stage, as
-  one entry of that many slots. A pop takes its `vl` in one cycle once they
+- A tile closes at a push that says so, or at the first pop after pushes. Once
+  it is all in the buffer its result is computed (Spike): one slot per element,
+  or `vpu_num_lanes` slots for an exchange ([xlu.hpp](xlu.hpp)).
+- Slot i leaves once the push of element i has passed the stages: the latency
+  is each push's own, as libtpu states a v6e's. A pop takes its `vl` in one cycle once they
   are all there; the next takes its own when the output has passed them, the
   rate a cycle ([xlu.hpp](xlu.hpp)).
 - A push after a pop leaves the slots of its result no pop has taken in the
@@ -395,36 +395,33 @@ accepted behind the pop:
 [cp] issue xlu_push: the first, input queue 0, output queue 0
 [cp] commit xlu_push: 1 cycles after its issue
 [cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
-[cp] issue xlu_push: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 0
-[cp] commit xlu_pop: 9 cycles after its issue
-[cp] commit xlu_push: 8 cycles after its issue
+[cp] issue xlu_push: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 1
+[cp] commit xlu_pop: 5 cycles after its issue
+[cp] commit xlu_push: 4 cycles after its issue
 ```
 
 ```
-cycle    0      1      2      3      4      5      6      7      8      9      10
+cycle    0      1      2      3      4      5      6
          push   pop
-elem 0          queue  ── stages ────────  buf
-elem 1                 queue  ── stages ────────  buf
-                                                         tile   slots  pop    pop takes 1,
-                                                         taken  made   takes 1 commits
+elem 0          queue  buffer
+elem 1                 queue  buffer
+the push               ── stages ────────  slots  pop takes both and commits
 ```
 
 The push's two elements are in the input queue at 1 (the pop's issue line
-shows them). From there: 1 cycle for each element to enter the stages (2 and
-3), 3 in the stages, 1 to be visible in the buffer (6 and 7), 1 for the tile
-to be taken and its result put in the output line (7), 1 for the line (8) and
-1 for the slots to be visible in the output queue, where the pop takes them
-one a cycle (9 and 10): 9 cycles after the pop's issue. The second tile's first
-push waits at the head behind the pop the whole time (`1 in flight`, commit 8
-after its issue).
+shows them). From there: 1 cycle for each element to enter the buffer (2 and
+3), the push in the stages from the first of them for 3, its slots in the
+output queue at 5, visible at 6, where the pop takes both: 5 cycles after the
+pop's issue. The second tile's first push waits at the head behind the pop the
+whole time (`1 in flight`, commit 4 after its issue).
 
 The two keys of the box, on `tests/tpu/xlu_fold.S` (a fold push of 2 and its
 pop, timed as `xlu_push`; with `build/tpu-xlu.yml` its pop issues 1 cycle after the push
-and commits 9 cycles after its issue, as above):
+and commits 5 cycles after its issue, as above):
 
 - `build/tpu-xlu_wide.yml` (`tpu_xlu_bytes_per_cycle: 1024`, two 32-bit
-  elements on 128 lanes): both elements enter in one cycle, the pop takes both
-  slots in one, and it commits 7 cycles after its issue.
+  elements on 128 lanes): both elements enter in one cycle, and the pop still
+  commits 5 cycles after its issue: the latency is the push's.
 - `build/tpu-xlu_issue.yml` (`tpu_xlu_issue_width: 2`): the pop issues in
   the push's cycle, and both start at the head in the next:
 
@@ -432,44 +429,43 @@ and commits 9 cycles after its issue, as above):
 [cp] issue xlu_push_reduce: the first, input queue 0, output queue 0
 [cp] issue xlu_pop: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0
 [cp] commit xlu_push_reduce: 1 cycles after its issue
-[cp] commit xlu_pop: 10 cycles after its issue
+[cp] commit xlu_pop: 6 cycles after its issue
 ```
 
 Then `xlu.S` pushes eight more of 2 with no pop. The first waited behind the
-pop (above); the second is accepted as it leaves, 9 cycles after it. Then the
+pop (above); the second is accepted as it leaves, 5 cycles after it. Then the
 input queue fills by one a cycle (2 in, 1 out), and the buffer (the trace's
-"output queue") starts to fill after the 3 stages. The eighth finds room for 1
+"output queue") by one. The eighth finds room for 1
 and waits a cycle at the head:
 
 ```
-[cp] issue xlu_push: 9 cycles after the last issue, 0 in flight, input queue 1, output queue 0
-[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0
-[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 3, output queue 0
-[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 1
-[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 5, output queue 2
-[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 6, output queue 3
-[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 7, output queue 4
+[cp] issue xlu_push: 5 cycles after the last issue, 0 in flight, input queue 1, output queue 1
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 2
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 3, output queue 3
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 4, output queue 4
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 5, output queue 5
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 6, output queue 6
+[cp] issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue 7, output queue 7
 [cp] commit xlu_push: 2 cycles after its issue
 ```
 
-The buffer holds the whole tile, 16 elements, and the line never stops. A
-push more adds 2 more. The first pop takes all 18 and 2 of the slots, one a
-cycle; the second pop, accepted behind it, takes its first slot in the cycle
-the first takes its last, and its second in the next:
+The buffer holds the whole tile, 16 elements. A push more adds 2. The first
+tile was an exchange, whose result has 126 slots left in the output queue: the
+two pops take 4 of them, the second when the output has passed the first's 2:
 
 ```
-[cp] issue xlu_push: 352 cycles after the last issue, 0 in flight, input queue 0, output queue 16
+[cp] issue xlu_push: 356 cycles after the last issue, 0 in flight, input queue 0, output queue 16
 [cp] commit xlu_push: 1 cycles after its issue
 [cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 16
-[cp] issue xlu_pop: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 16
-[cp] commit xlu_pop: 9 cycles after its issue
-[cp] commit xlu_pop: 9 cycles after its issue
+[cp] commit xlu_pop: 1 cycles after its issue
+[cp] issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 1, output queue 17
+[cp] commit xlu_pop: 2 cycles after its issue
 ```
 
 <details><summary>Reproduce</summary>
 
 `xlu.S` on `build/tpu-xlu.yml`; `xlu_fold.S` on `build/tpu-xlu.yml`, `build/tpu-xlu_wide.yml` and
-`build/tpu-xlu_issue.yml`. The 352 is the program's `nop`s.
+`build/tpu-xlu_issue.yml`. The 356 is the program's `nop`s.
 </details>
 
 ### What it computes
@@ -689,7 +685,7 @@ Xlu
 - `tpu_xlu_input_entries`: its input queue; at least 1. The buffer holds 65535.
 - `tpu_xlu_output_entries`: the slots its output queue holds; `vpu_num_lanes`
   to 65535.
-- `tpu_xlu_bytes_per_cycle`: bytes entering the stages a cycle, and leaving to
+- `tpu_xlu_bytes_per_cycle`: bytes entering the buffer a cycle, and leaving to
   the pops; at least one 32-bit element, `vpu_num_lanes x 4`. An element is
   `vpu_num_lanes` values, so `bytes / (vpu_num_lanes * bits / 8)` elements
   enter a cycle, and the pops of a cycle take as many slots together. A group
@@ -727,7 +723,7 @@ of a capacity is a unit TOGSim times; the others are plain counts.
 counter                    capacity                   counts
 SFU.instructions           1                          instructions leaving insns()
 MISC.instructions          tpu_misc_issue_width       instructions issued
-XLU.bytes_in               tpu_xlu_bytes_per_cycle    bytes into the stages
+XLU.bytes_in               tpu_xlu_bytes_per_cycle    bytes into the buffer
 XLU.elements_in_flight     0                          elements in the stages, summed over cycles
 ```
 

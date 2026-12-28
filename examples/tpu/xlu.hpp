@@ -1,15 +1,17 @@
-// A TPU's cross-lane unit, a black box: a push's elements wait in its input queue, then pass the
-// stages (tpu_xlu_bytes_per_cycle bytes a cycle, a fold's tpu_xlu_fold_elements_per_cycle elements of its width)
-// into its buffer.
+// A TPU's cross-lane unit, a black box: a push's elements wait in its input queue, then enter its
+// buffer (tpu_xlu_bytes_per_cycle bytes a cycle, a fold's tpu_xlu_fold_elements_per_cycle elements of its width),
+// and pass the stages meanwhile; the push has passed them once its first elements have.
 // A tile closes at a push that says it is the last (rd[4]), or at the first pop after pushes; a
 // closed tile's result is made (moved, exchanged or folded) once all its elements are in the buffer
-// and the output queue has room for it, and leaves the output line into the output queue. So a
-// closed tile's result can wait while the next tile is pushed. A pop whose slots are all there takes
-// them in one cycle (1, a v6e XLU result pop's latency in libtpu), and tpu_xlu_bytes_per_cycle spaces
-// the next pop (4 cycles after a register's, libtpu's GetResourceLatency), not the core. A push
-// leaves the slots no pop has taken, of any result, in the output queue, as the v6e's transpose FIFO
-// keeps its rows; the pops take them first. A pop asking more slots than its result has left is a
-// fault, as is one whose pattern cannot walk its tile.
+// and the output queue has room for it. Its slot i enters the output queue once the push of element
+// i (past them, of the last) has passed the stages: libtpu's latency of an XLU op is from each push
+// to its own pop (123 cycles for a transpose of 32-bit elements, 97 of 16-bit). So a closed tile's
+// result can wait while the next tile is pushed. A pop whose slots are all there takes them in one
+// cycle (1, a v6e XLU result pop's latency in libtpu), and tpu_xlu_bytes_per_cycle spaces the next
+// pop (4 cycles after a register's, libtpu's GetResourceLatency), not the core. A push leaves the
+// slots no pop has taken, of any result, in the output queue, as the v6e's transpose FIFO keeps its
+// rows; the pops take them first. A pop asking more slots than its result has left is a fault, as
+// is one whose pattern cannot walk its tile.
 //
 // A machine may hold several of these, each its own unit: constructed with a unit number u, it
 // takes only the pushes whose rd[3:0] is u, the pops whose rs2 is u, the xlu_push_reduce whose
@@ -73,9 +75,9 @@ inline float minimum(float a, float b) {
 // insns() in order, only the head working. box_: the open tile (pushed since it last closed);
 // closed_: closed tiles whose results are not made yet, oldest first; pending_: closed results no
 // pop has started yet, oldest first; left_: the slots of the result the pops are taking that no pop
-// has taken; line_slots_: slots in the output line; pop_: the head pop once started; pattern_: the
-// set pattern (values, functional only) and pattern_width_ its width; staged_: the elements in the
-// stages.
+// has taken; made_: the made result not all in the output queue yet; pop_: the head pop once
+// started; pattern_: the set pattern (values, functional only) and pattern_width_ its width;
+// staged_: the elements in the stages, passed_: of the pushes past them whose result is not out yet.
 class Xlu : public cp::Unit {
   using Insn     = cp::Insn;
   using Cycle    = cp::Cycle;
@@ -86,22 +88,28 @@ class Xlu : public cp::Unit {
   // The stage lines: a fold's, a move's, an exchange's of 32-bit and of 16-bit elements.
   enum Line : uint32_t { FOLDS = 0, MOVES = 1, EXCHANGES = 2, EXCHANGES_16 = 3, LINES = 4 };
 
+  // push: on a push's first element, the elements it pushed; 0 on the others.
   struct Element {
     uint32_t group;
+    uint32_t push;
     Line     line;
     uint32_t bits;
     Elements lanes;
   };
 
-  // The elements that enter a line together; seq: the groups entered before it.
+  // The elements that enter a line together: `count` of them; push: on a push's first group, the elements it pushed,
+  // 0 on the others; seq: the pushes entered before its own.
   struct Group {
-    uint32_t              count;
-    uint64_t              seq;
-    std::vector<Elements> elements;
+    uint32_t count;
+    uint32_t push;
+    uint64_t seq;
   };
 
+  // out slots of a tile of `elements`, the first `given` of them in the output queue.
   struct Result {
-    uint64_t            count;
+    uint64_t            out      = 0;
+    uint64_t            elements = 0;
+    uint64_t            given    = 0;
     std::vector<Column> slots;
   };
 
@@ -246,7 +254,6 @@ class Xlu : public cp::Unit {
     moves_.configure(move_latency, 1);
     exchanges_.configure(exchange_latency, 1);
     exchanges16_.configure(exchange16_latency, 1);
-    pipeline_.configure(1, 1);
     lanes_ = lanes;
     bytes_ = bytes;
     fold_rate_[0] = fold_rate(config, FOLD_F32_KEY, 32);
@@ -258,6 +265,7 @@ class Xlu : public cp::Unit {
   void reset() override {
     box_ = {};
     pop_ = {};
+    made_ = {};
     pattern_.clear();
     closed_.clear();
     pending_.clear();
@@ -265,7 +273,7 @@ class Xlu : public cp::Unit {
     left_          = 0;
     staged_        = 0;
     seq_           = 0;
-    line_slots_    = 0;
+    passed_        = 0;
     out_bytes_     = 0;
     entered_       = 0;
     left_lines_    = 0;
@@ -273,42 +281,27 @@ class Xlu : public cp::Unit {
     last_entry_    = 0;
   }
 
-  // The output line's result into the output queue, finished elements into the buffer, the input
-  // queue's head into its stages, the oldest closed tile's result made when it can be, then the
-  // instructions at the head of insns(), at most tpu_xlu_issue_width starting.
+  // Pushes past the stages counted, the input queue's head into the buffer and its stages, the oldest
+  // closed tile's result made when it can be, then the instructions at the head of insns(), at most
+  // tpu_xlu_issue_width starting.
   void cycle() override {
     if (out_bytes_) {
       out_bytes_ -= std::min(out_bytes_, bytes_);
       moved();
     }
-    if (pipeline_.length()) {
-      Result r = pipeline_.pop();
-      line_slots_ -= r.count;
-      for (uint64_t k = 0; k < r.count; k++) {
-        if (!output_.push(k < r.slots.size() ? std::move(r.slots[k]) : Column{})) {
-          std::abort();
-        }
-      }
-    }
-
     cp::Pipeline<Group> *lines[LINES] = {&stages_, &moves_, &exchanges_, &exchanges16_};
-    // The buffer keeps the elements in the order they were pushed: a finished group behind one still in
-    // another line stops its own.
+    // The pushes pass in order: a push's first group behind one still in another line stops its own.
     for (bool out = true; out;) {
       out = false;
       for (cp::Pipeline<Group> *line : lines) {
-        if (!line->length() || line->front().seq != left_lines_) {
+        if (!line->length() || (line->front().push && line->front().seq != left_lines_)) {
           continue;
         }
-        Group g = line->pop();
+        const Group g = line->pop();
         out = true;
-        left_lines_++;
+        left_lines_ += g.push ? 1 : 0;
         staged_ -= g.count;
-        for (uint32_t k = 0; k < g.count; k++) {
-          if (!buffer_.push(k < g.elements.size() ? std::move(g.elements[k]) : Elements{})) {
-            std::abort();
-          }
-        }
+        passed_ += g.push;
       }
     }
 
@@ -316,15 +309,18 @@ class Xlu : public cp::Unit {
       const Element &head = input_.front();
       cp::Pipeline<Group> &line = *lines[head.line];
       if (clear_for(head.line, lines) && line.available()) {
-        Group g{head.group, entered_++, {}};
+        const Group g{head.group, head.push, entered_};
+        entered_ += g.push ? 1 : 0;
         last_line_ = head.line;
         last_entry_ = now();
         bytes_in_.add(g.count * element_bytes(head.bits));
         for (uint32_t k = 0; k < g.count; k++) {
-          g.elements.push_back(input_.pop().lanes);
+          if (!buffer_.push(input_.pop().lanes)) {
+            std::abort();
+          }
         }
         staged_ += g.count;
-        if (!line.push(std::move(g))) {
+        if (!line.push(g)) {
           std::abort();
         }
       }
@@ -337,7 +333,7 @@ class Xlu : public cp::Unit {
     elements_in_flight_.add(staged_);
   }
 
-  // What the cp_trace line adds to an issue: the input queue and the buffer the stages leave into.
+  // What the cp_trace line adds to an issue: the input queue and the buffer.
   void trace_queues(const cp::Insn &) const override {
     std::printf(", input queue %u, output queue %u",
                 static_cast<uint32_t>(input_.size()),
@@ -572,7 +568,7 @@ class Xlu : public cp::Unit {
       columns = elements(ctx, in);
     }
     for (uint32_t i = 0; i < in.vl; i++) {
-      Element e{group, line, in.sew_bits, {}};
+      Element e{group, i ? 0 : in.vl, line, in.sew_bits, {}};
       if (functional()) {
         e.lanes = std::move(columns[i]);
       }
@@ -616,31 +612,37 @@ class Xlu : public cp::Unit {
     return "";
   }
 
-  // The oldest closed tile's result into the output line, once all its elements are in the buffer
-  // and the output queue has room for all its slots.
+  // The oldest closed tile's result, once all its elements are in the buffer and the output queue
+  // has room for all its slots; then its slots into the output queue, each as its push passes the
+  // stages.
   void make() {
-    if (closed_.empty() || !pipeline_.available()) {
-      return;
+    if (!made_.out && !closed_.empty()) {
+      Closed &c = closed_.front();
+      if (buffer_.length() < c.box.elements || output_.available() < c.out) {
+        return;
+      }
+      std::vector<Elements> tile;
+      for (uint64_t k = 0; k < c.box.elements; k++) {
+        tile.push_back(buffer_.pop());
+      }
+      made_ = {c.out, c.box.elements, 0, {}};
+      if (functional()) {
+        const cp::ExecContext &ctx = this->ctx();
+        made_.slots = transform(ctx, c.box, tile, c.out);
+      }
+      closed_.pop_front();
     }
-    Closed &c = closed_.front();
-    if (buffer_.length() < c.box.elements ||
-        output_.size() + line_slots_ + c.out > output_.capacity()) {
-      return;
+    for (; made_.given < made_.out && passed_ >= std::min(made_.given + 1, made_.elements);
+         made_.given++) {
+      const bool valued = made_.given < made_.slots.size();
+      if (!output_.push(valued ? std::move(made_.slots[made_.given]) : Column{})) {
+        std::abort();
+      }
     }
-    std::vector<Elements> tile;
-    for (uint64_t k = 0; k < c.box.elements; k++) {
-      tile.push_back(buffer_.pop());
+    if (made_.out && made_.given == made_.out) {
+      passed_ -= made_.elements;
+      made_ = {};
     }
-    Result r{c.out, {}};
-    if (functional()) {
-      const cp::ExecContext &ctx = this->ctx();
-      r.slots = transform(ctx, c.box, tile, c.out);
-    }
-    line_slots_ += c.out;
-    if (!pipeline_.push(std::move(r))) {
-      std::abort();
-    }
-    closed_.pop_front();
   }
 
   // The before's pattern, as the v6e's vset.pattern.permute: rs2's vl words in each lane, a lane
@@ -687,11 +689,10 @@ class Xlu : public cp::Unit {
       make();
     }
 
-    // A pop asking more than its result has left faults once that result is all out of the output
-    // line.
+    // A pop asking more than its result has left faults once that result is all out.
     if (pop_.short_) {
       const bool made = closed_.empty() || closed_.front().seq > pop_.seq;
-      if (!made || !pipeline_.idle()) {
+      if (!made || made_.out) {
         return false;
       }
       fail(in, message("xlu pop: %u elements asked, %llu left", in.vl,
@@ -912,16 +913,16 @@ class Xlu : public cp::Unit {
   cp::Counter           elements_in_flight_{*this, "elements_in_flight"};
   cp::Port             issue_{*this, "issue", 1};
   cp::Queue<Element>    input_{*this, "queue"};
-  cp::Pipeline<Group>   stages_{*this, "stages"};
-  cp::Pipeline<Group>   moves_{*this, "moves"};
-  cp::Pipeline<Group>   exchanges_{*this, "exchanges"};
-  cp::Pipeline<Group>   exchanges16_{*this, "exchanges16"};
+  cp::Pipeline<Group> stages_{*this, "stages"};
+  cp::Pipeline<Group> moves_{*this, "moves"};
+  cp::Pipeline<Group> exchanges_{*this, "exchanges"};
+  cp::Pipeline<Group> exchanges16_{*this, "exchanges16"};
   cp::Queue<Elements>   buffer_{*this, "buffer"};
-  cp::Pipeline<Result>  pipeline_{*this, "line"};
   cp::Queue<Column>     output_{*this, "out"};
 
   Box                 box_;
   Pop                 pop_;
+  Result              made_;
   std::deque<Closed>  closed_;
   std::deque<Pending> pending_;
   Tile                pattern_;
@@ -934,13 +935,13 @@ class Xlu : public cp::Unit {
   uint64_t fold_rate_[2]  = {1, 1};
   bool     conflicts_     = false;
   uint64_t conflict_[LINES][LINES] = {};
-  uint64_t entered_       = 0;  // groups into the lines, and out of them
+  uint64_t entered_       = 0;  // pushes into the lines, and past them
   uint64_t left_lines_    = 0;
   Line     last_line_     = LINES;  // the last group's line, and the cycle it entered
   Cycle    last_entry_    = 0;
   uint64_t out_bytes_     = 0;  // bytes the pops took that the output has not passed yet
   uint64_t seq_           = 0;
-  uint64_t line_slots_    = 0;
+  uint64_t passed_        = 0;
   int      why_code_      = 1;
 };
 
