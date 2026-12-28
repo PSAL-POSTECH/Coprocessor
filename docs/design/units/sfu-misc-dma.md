@@ -130,39 +130,41 @@ Both are required: a machine description that leaves one out is refused at `conf
 
 Instructions with no timing of their own: `vlane_idx`, `compute`, `pack`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum`,
 `maximum`, and the DMA's six (`dma_config_desc`, `dma_index_key`, `mvin`, `mvin2`, `mvin3`, `mvout`): 13 encodings
-(`misc.hpp:32-44`). Each completes the cycle after its issue. The DMA's time is not here: TOGSim counts it.
+(`misc.hpp:34-46`). Each completes `tpu_misc_latency_cycles` after its issue. The DMA's time is not here: TOGSim counts it.
 
 ### Blocks
 
 | block | kind | sized by |
 |---|---|---|
-| `insns()` | `Queue<Insn>` | capacity 2W, W pushes a cycle, W = `tpu_misc_issue_width`, required (`misc.hpp:65`) |
-| `issue` | `Port` | W instructions a cycle (`misc.hpp:63`) |
-| `instructions` | `Counter`, capacity W | `MISC.instructions`, counted where `issue` is taken (`misc.hpp:78`) |
-| `dma_` | plain `tpu::Dma` | built afresh and configured on each `configure` (`misc.hpp:66-67`); `reset()` clears its descriptor (`misc.hpp:70`) |
+| `insns()` | `Queue<Insn>` | capacity 2W, W pushes a cycle, W = `tpu_misc_issue_width`, required (`misc.hpp:67`) |
+| `issue` | `Port` | W instructions a cycle (`misc.hpp:65`) |
+| `instructions` | `Counter`, capacity W | `MISC.instructions`, counted where `issue` is taken (`misc.hpp:87`) |
+| `dma_` | plain `tpu::Dma` | built afresh and configured on each `configure` (`misc.hpp:68-69`); `reset()` clears its descriptor (`misc.hpp:76`) |
 
-### Per instruction (`misc.hpp:75-95`)
+### Per instruction (`misc.hpp:81-107`)
 
 While `insns()` has a visible row and `issue` has room, the head is popped, counted, and either faulted or given its
-values and completed. Issued at t, it completes at t + 1: all W accepted in a cycle complete together. Eight Misc
+values and completed. Issued at t, it completes at t + 1 where `tpu_misc_latency_cycles` is 1; with a latency L on gem5
+it waits in `waiting_` and completes at t + L. At 1, all W accepted in a cycle complete together. Eight Misc
 instructions commit 1 cycle after their issue (`tests/tpu/run.sh:125-129`).
 
-- **Values** (`apply`, `misc.hpp:109-130`; only on the functional host): `vlane_idx` writes each element's lane number as
+- **Values** (`apply`, `misc.hpp:123-144`; only on the functional host): `vlane_idx` writes each element's lane number as
   64 bits; `pack` rounds f32 to bf16 and packs two to a word; `unpack_lo` / `unpack_hi` widen them back; `unpack_b11` widens bytes read as E4M3B11FNUZ; `minimum` /
   `maximum` return a quiet NaN if either input is NaN and order -0 below +0; the DMA instructions go to `dma_`.
   `compute` and `dma_index_key` write nothing: `apply` has no case for them.
 - **Transfers without a scratchpad.** `mvin`, `mvin2`, `mvin3` and `mvout` on a machine with no
   `vpu_spad_size_kb_per_lane` are `fail()`ed as they leave `insns()`, on every host:
   `tpu: mvin: the machine description has no vpu_spad_size_kb_per_lane`, naming `mvout` for `mvout` and `mvin` for the
-  other three (`misc.hpp:79-83`).
+  other three (`misc.hpp:88-95`).
 - **Scratchpad overflow.** `Dma::mvin` / `Dma::mvout` return why a transfer left the lane's scratchpad (empty if it did
-  not); a non-empty why is `fail(in, why, Dma::INVALID_SPAD_ACCESS)`, exit code 200 (`misc.hpp:84-93`,
+  not); a non-empty why is `fail(in, why, Dma::INVALID_SPAD_ACCESS)`, exit code 200 (`misc.hpp:96-105`,
   `dma.hpp:46`). The text is `MVIN ERROR: Scratchpad address overflow: 0x<address>` (or `MVOUT ERROR`; `dma.hpp:50-58`),
   pinned at `tests/tpu/functional/run.sh:168`. Values never run on gem5, so neither does this check there.
 - **Width.** `tpu_misc_issue_width` must be at least 1: `tpu_misc_issue_width: '0' is not an issue width: at least 1`
-  (`misc.hpp:59-62`, `tests/tpu/run.sh:184`). On the generic gem5 machine, whose CPU issues up to 12 instructions a
+  (`misc.hpp:61-64`, `tests/tpu/run.sh:184`). On the generic gem5 machine, whose CPU issues up to 12 instructions a
   cycle, at most W Misc instructions issue a cycle: 2 with `tpu_misc_issue_width: 2`, 3 with `tpu_misc_issue_width: 3`
   (`tests/tpu/run.sh:164-183`).
+- **Latency.** `tpu_misc_latency_cycles` must be at least 1: `tpu_misc_latency_cycles: '0' is not a latency: at least 1`.
 - **Counter.** `MISC.instructions` has capacity W. Ten independent instructions are accepted two a cycle for five
   cycles; the counter reads 10 and all 10 commit (`tests/tpu/ports.cc:153-174`).
 - **Trace.** Misc adds nothing to the issue line (the default `trace_queues`, `include/cp/unit.hpp:45-46`).
@@ -221,7 +223,7 @@ is free only from the next cycle, so a queue of depth d sustains d / 2 a cycle, 
 
 - Sfu keeps the default, capacity 2 and one a cycle. Five `sfu_push` issue on five consecutive cycles
   (`tests/tpu/run.sh`, `sfu.S`).
-- Misc configures `insns().configure(2 * width, width)` (`misc.hpp:65`). With W = 2 it accepts exactly 2 a cycle, with
+- Misc configures `insns().configure(2 * width, width)` (`misc.hpp:67`). With W = 2 it accepts exactly 2 a cycle, with
   W = 3 exactly 3 (`tests/tpu/run.sh:164-183`, `tests/tpu/ports.cc:153-174`).
 
 Neither unit overrides `valid()`.
