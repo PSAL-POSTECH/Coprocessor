@@ -21,7 +21,7 @@ KERNEL_BASE=0x2000000
 KERNEL_RANGE=2000000:2100000
 
 clang --target=riscv64 -march=rv64gcv_xsfvcp -c "$HERE/kernels.S" -o "$OUT/kernels.o" || { echo "FAIL  kernels.S does not build"; exit 2; }
-for program in special cross_lane dma refused pack unpack unpack_b11 minmax eup xlu_fold xlu_pattern; do
+for program in special cross_lane dma refused pack unpack unpack_b11 bf16_macc minmax eup xlu_fold xlu_pattern; do
   riscv64-unknown-elf-gcc -O1 -Wall -Werror -static -march=rv64gc -mabi=lp64d -Wl,--section-start=pytorchsim_compute_kernel=$KERNEL_BASE \
     "$HERE/$program.c" "$OUT/kernels.o" -o "$OUT/$program" || { echo "FAIL  $program.c does not build"; exit 2; }
 done
@@ -154,6 +154,9 @@ echo "  the bf16 unpack (sf.vc.v.iv 8, 9): $(tail -n1 "$OUT/unpack.out") (exit $
 on_model unpack_b11 -- unpack_b11; rc=$?
 if [ "$rc" = 0 ] && grep -Fq ", 0 wrong" "$OUT/unpack_b11.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  the E4M3B11 unpack (sf.vc.v.iv 10), every code: $(tail -n1 "$OUT/unpack_b11.out") (exit $rc)"
+on_model bf16_macc -- bf16_macc; rc=$?
+if [ "$rc" = 0 ] && [ "$(grep -c ", 0 wrong" "$OUT/bf16_macc.out")" = 2 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  the bf16 product added to an f32 sum (RISC-V's vfwmaccbf16.vv, .vf): $(tail -n1 "$OUT/bf16_macc.out") (exit $rc)"
 on_model minmax -- minmax; rc=$?
 if [ "$rc" = 0 ] && [ "$(grep -c ", 0 wrong" "$OUT/minmax.out")" = 2 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  the f32 minimum and maximum (sf.vc.v.vv 0x0, 0x1): $(tail -n1 "$OUT/minmax.out") (exit $rc)"

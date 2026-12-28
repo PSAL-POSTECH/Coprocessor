@@ -198,6 +198,32 @@ k_unpack:
     mv      a0, t0
     ret
 
+# The products of a0's vl bf16 (k_bf16_macc_scalar: of a0's one) and a1's added to a2's vl singles, in place.
+    .option push
+    .option arch, +zvfbfwma
+    .globl k_bf16_macc
+k_bf16_macc:
+    vsetvli t0, a3, e16, m1, ta, ma
+    vle16.v v8, (a0)
+    vle16.v v9, (a1)
+    vle32.v v10, (a2)
+    vfwmaccbf16.vv v10, v8, v9
+    vse32.v v10, (a2)
+    mv      a0, t0
+    ret
+
+    .globl k_bf16_macc_scalar
+k_bf16_macc_scalar:
+    vsetvli t0, a3, e16, m1, ta, ma
+    fmv.h.x ft0, a0
+    vle16.v v9, (a1)
+    vle32.v v10, (a2)
+    vfwmaccbf16.vf v10, ft0, v9
+    vse32.v v10, (a2)
+    mv      a0, t0
+    ret
+    .option pop
+
 # The E4M3B11 unpack: a0 holds vl bytes, loaded at 8 bits under the 32-bit vtype (one register at LMUL 4); a1 receives
 # the vl singles unpack_b11 (sf.vc.v.iv 0x2, field 10) widens them to.
     .globl k_unpack_b11

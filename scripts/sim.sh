@@ -69,7 +69,7 @@ spike_command() {
     flat=$(flat_machine "$2") || return
     machine=("--machine-config=$flat")
   fi
-  SIM_COMMAND=("$SPIKE" --extlib="$1" --isa=rv64gcv_zfh_xcoprocessor "${machine[@]}" "${@:3}" "$PK")
+  SIM_COMMAND=("$SPIKE" --extlib="$1" --isa=rv64gcv_zfh_zfbfmin_zvfbfmin_zvfbfwma_xcoprocessor "${machine[@]}" "${@:3}" "$PK")
 }
 
 # spike_run <model.so> <machine.yml, or ""> <elf> [spike options]

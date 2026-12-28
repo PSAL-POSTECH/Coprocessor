@@ -3,14 +3,15 @@
 This page shows how Spike loads a model `.so` and drives its functional face.
 The code is not in this repository. It is on branch `vcix` of
 `PSAL-POSTECH/riscv-isa-sim`, on top of the fork whose vector unit has lanes
-(`9f555b4`). `SPIKE_SHA` in `setup/versions.env` pins the commit (`751354f`).
+(`9f555b4`). `SPIKE_SHA` in `setup/versions.env` pins the commit (`20b83e7`).
 File paths below under `riscv/` and `spike_main/` are in that Spike tree.
 
 The branch carries no accelerator. The fork's built-in units (the DMA, the
 special functions, `vlane_idx`, the cross-lane unit) are
-not in it; what they did is a model's business. Its ISA string takes three
-vector float extensions: `zvfp8` (the fork's 8-bit floats; it turns on
-`zvfofp8min` too), `zvfofp8min` and `zvfbfmin` (`riscv/processor.cc:266-279`).
+not in it; what they did is a model's business. Of the small-float extensions
+its ISA string takes `zfh`, `zfhmin`, `zfbfmin`, `zvfp8` (the fork's 8-bit
+floats; it turns on `zvfofp8min` too), `zvfofp8min`, `zvfbfmin` and `zvfbfwma`,
+which wants `zfbfmin` and `zvfbfmin` beside it (`riscv/processor.cc:260-284`).
 
 What the model must do is in the [root README](../../README.md). The gem5
 side is in [../gem5/README.md](../gem5/README.md).
@@ -134,7 +135,7 @@ for m in null_descriptor other_abi; do spike_run build/lib$m.so "" build/unowned
 The encodings the model lists are registered as the extension's instructions
 (`get_instructions`, `coprocessor_extension.cc:155-163`). Spike refuses an
 extension whose encoding overlaps an instruction it implements itself,
-whichever is registered first (`refuse_overlap`, `riscv/processor.cc:1112-1122`).
+whichever is registered first (`refuse_overlap`, `riscv/processor.cc:1120-1130`).
 So a model cannot shadow a base instruction, or be shadowed by one. An
 instruction of the two opcodes that the model does not list is an illegal
 instruction.
@@ -149,7 +150,7 @@ instruction.
 There is one extension per hart, and one model instance per extension
 (`coprocessor_extension.cc:139-199`). The instance is made from the machine
 description the first time the hart needs it. A hart reset resets every
-custom extension (`riscv/processor.cc:696-697`); the extension's `reset` makes
+custom extension (`riscv/processor.cc:704-705`); the extension's `reset` makes
 the instance if there is none yet, then calls the model's `reset` if the descriptor
 has one (`coprocessor_extension.cc:148-153`).
 

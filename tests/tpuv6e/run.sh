@@ -37,7 +37,7 @@ commits() {
 # unit_stat <run> <group> <counter>: the value of cp.<group>.<counter> in the run's one dump
 unit_stat() { awk -v want=".cp.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
 
-for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu xlu_units ../tpu/loads; do
+for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu wma xlu_units ../tpu/loads; do
   rv_program "$HERE/$program.S" "$BUILD/tpuv6e-${program##*/}" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 
@@ -218,7 +218,7 @@ on_machine() {
 config() { gem5_config "$BUILD/m5out-tpuv6e-machine-$1" "${@:2}"; }
 window() { gem5_window "$BUILD/m5out-tpuv6e-machine-$1" "${@:2}"; }
 
-for program in scratchpad valu loads; do on_machine $program; done
+for program in scratchpad valu wma loads; do on_machine $program; done
 report "exit ${rc[machine-scratchpad]}, ports $(config scratchpad system.spad load_ports) $(config scratchpad system.spad store_ports) $(config scratchpad system.spad access_ports), latency $(config scratchpad system.spad latency); requests $(config scratchpad system.cpu executeLSQRequestsQueueSize); integer units $(grep -c '^opClass=IntAlu$' "$BUILD/m5out-tpuv6e-machine-scratchpad/config.ini"), VALUs $(grep -c '^unit=Vpu$' "$BUILD/m5out-tpuv6e-machine-scratchpad/config.ini")" \
   "exit 0, ports 3 2 4, latency 1; requests 2; integer units 6, VALUs 4" \
   "the v6e machine: a scratchpad of 3 load, 2 store and 4 access ports a cycle, two LSQ requests, six integer units and four VALUs"
@@ -230,6 +230,8 @@ report "$(window loads 2 system.cpu.numCycles) and $(window loads 4 system.cpu.n
   "loads.S's 64 loads take the same from lines 128 and 64 bytes apart: the scratchpad has no banks, its ports take any address"
 report "busy $(window valu 1 system.cpu.units.Vpu.admitted) of $(window valu 1 system.cpu.numCycles) cycles" "busy 17 of 35 cycles" \
   "valu.S's 64 independent vfadds and vfmuls keep the VALUs busy 17 cycles: 4 a cycle into units 2 deep, whatever the mix"
+report "busy $(window wma 1 system.cpu.units.Vpu.admitted) of $(window wma 1 system.cpu.numCycles) cycles" "busy 17 of 35 cycles" \
+  "wma.S's 16 vfwmaccbf16 keep the VALUs busy 17 cycles, as valu.S's 64 ops do: a slot for each register of f32 sums, two for a register of bf16 factors"
 
 for sim in spike qemu; do
   echo "-- what it computes, on $sim"
