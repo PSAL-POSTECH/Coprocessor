@@ -928,14 +928,16 @@ slot of a VLIW TPU (`examples/tpu/gem5/vpu_config.py`, `MinorVALU` and
 The two machines side by side, on 64 independent vector ops between two
 statistics dumps.
 "Busy" is `system.cpu.units.Vpu.admitted`, the cycles any vector unit was
-occupied:
+occupied. A VALU here is `vpu_valu_arith_latency_cycles`, 2, deep and holds
+every op that long, so 64 ops at 4 a cycle are 17 busy cycles, and an op with no
+other near it is 2:
 
 ```
  64 ops                       generic tpu machine       v6e machine
- vfadd only                   busy 16 of 34 cycles      busy 16 of 34 cycles    4 a cycle on both
- vfadd and vfmul in turn      busy  8 of 27 cycles      busy 16 of 34 cycles    8 a cycle -> 4 a cycle
+ vfadd only                   busy 16 of 34 cycles      busy 17 of 35 cycles    4 a cycle on both
+ vfadd and vfmul in turn      busy  8 of 27 cycles      busy 17 of 35 cycles    8 a cycle -> 4 a cycle
    (tests/tpuv6e/valu.S)
- vfredusum.vs only            busy 16 of 35 cycles      busy 32 of 50 cycles    two VALU ops each
+ vfredusum.vs only            busy 16 of 35 cycles      busy 33 of 51 cycles    two VALU ops each
 ```
 
 `tests/tpuv6e/run.sh` asserts the `valu.S` row on the v6e machine. The rest
@@ -979,6 +981,9 @@ integer units last in the pool (`funcUnits29` and `30` here, so the units
 before them keep their indices). They make up for the CPU not being a VLIW
 machine; they are not counts of the v6e.
 [`examples/tpu/README.md`](../tpu/README.md) says why and what they change.
+The scalar units' rates and latencies
+are not the v6e's either: RVV code spends scalar instructions on the addresses
+that a v6e vector load or store holds in itself.
 
 ## Keys read from the machine description
 

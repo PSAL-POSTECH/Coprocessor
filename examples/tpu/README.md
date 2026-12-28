@@ -884,8 +884,10 @@ vpu_vector_alus                    ALUs of Adder, Multiplier, Divider, Reduce, h
 vpu_vector_<add|mul|div|reduce|misc>_latency_cycles                opLat of those units and of Misc
 vliw_pool:
 vpu_valu_slots                     MinorVALUs, half in each vector group
-vpu_valu_latency_cycles            opLat of a MinorVALU: select, move, compare and mask operations
-vpu_valu_arith_latency_cycles      every other vector operation, issue to its reader's issue; at least the opLat
+vpu_valu_latency_cycles            select, move, compare and mask operations, issue to their reader's issue: from 1 to
+                                   vpu_valu_arith_latency_cycles. Less, and the reader issues before the result and
+                                   commits after it
+vpu_valu_arith_latency_cycles      opLat of a MinorVALU: every other vector operation, issue to its reader's issue
 vpu_vector_load_latency_cycles     a vector load, issue to its reader's issue: from 1 to vpu_vector_load_store_latency_cycles
                                    + vpu_spad_latency_cycles, what Minor takes by itself. Less, and the reader issues
                                    before the response and commits after it
