@@ -137,20 +137,23 @@ static void fill(int kind, unsigned long at, unsigned long depth, float *want) {
     }
 }
 
-// Two tiles each closed at its push (field [4]), a max of 8 columns and a sum of 5, both pushed before either pop:
-// the pops take them in turn, each its own tile's answer.
-static void closed(void) {
+// Two tiles each closed at its push (field [4]), a max of 8 columns and a sum of 5, `before` of the max's popped
+// between the pushes: the pops take them in turn, each its own tile's answer, the max's rest first.
+static void closed(unsigned long before) {
   float want[13];
   fill(MAX, 0, 8, want);
   fill(SUM, 8, 5, want + 8);
-  if (k_cross_fold_max_last(spad(0, IN), 0, 8) != 8 || k_cross_fold_sum_last(spad(0, IN + 32), 0, 5) != 5)
-    puts("a push did not take every element");
   for (unsigned lane = 0; lane < LANES; lane++) memset(spad(lane, OUT), 0xA5, 4 * 13);
-  if (k_cross_pop_32(0, spad(0, OUT), 8) != 8 || k_cross_pop_32(0, spad(0, OUT + 32), 5) != 5)
+  if (k_cross_fold_max_last(spad(0, IN), 0, 8) != 8) puts("a push did not take every element");
+  if (before && k_cross_pop_32(0, spad(0, OUT), before) != before) puts("a pop did not take every element");
+  if (k_cross_fold_sum_last(spad(0, IN + 32), 0, 5) != 5) puts("a push did not take every element");
+  if (k_cross_pop_32(0, spad(0, OUT + 4 * before), 8 - before) != 8 - before ||
+      k_cross_pop_32(0, spad(0, OUT + 32), 5) != 5)
     puts("a pop did not take every element");
   int bad = 0;
   for (unsigned lane = 0; lane < LANES; lane++) bad += memcmp(spad(lane, OUT), want, 4 * 13) != 0;
-  printf("%s  max of 8 and sum of 5, each closed at its push, popped in turn: %d wrong\n", bad ? "FAIL" : "PASS", bad);
+  printf("%s  max of 8 and sum of 5, each closed at its push, %lu popped between them, the rest in turn: %d wrong\n",
+         bad ? "FAIL" : "PASS", before, bad);
   failed |= bad != 0;
 }
 
@@ -169,7 +172,8 @@ int main(void) {
   bf16("bf16 sum", k_cross_fold_sum_16, SUM, 32);
   arg_ties();
   special();
-  closed();
+  closed(0);
+  closed(3);
   puts(failed ? "xlu_fold: some fail" : "xlu_fold: all pass");
   return failed;
 }

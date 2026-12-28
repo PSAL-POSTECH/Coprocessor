@@ -28,7 +28,7 @@ semantics are in `docs/design/ENGINE.md` (§2 timing, §3 per-cycle order and vi
 ```
 
 Plain members: `box_` (the tile: kind, fold, operation, element and pattern-entry counts, the patterns), `pop_` (the
-started head pop), `left_` (result slots no pop has taken), `keep_` (a move's leftover survives a push), `pattern_` and
+started head pop), `left_` (result slots no pop has taken), `pattern_` and
 `pattern_width_` (the set pattern), `staged_` (elements in the stages) (`xlu.hpp`). Blocks are sized in
 `configure` (`xlu.hpp`); the unit's state is all plain data, so the framework's copy and restore apply
 (ENGINE §2.1).
@@ -57,8 +57,9 @@ Everything is in program order: only the head of `insns()` works, and a pop at t
     held (`fits`, `xlu.hpp`).
   - Otherwise it waits at the head while `input_.available() < vl`, then spends 1 of `issue_`
     (`xlu.hpp`).
-  - If a fold's or an exchange's result is left over (`left_ && !keep_`), the push drops it: it pops every visible
-    `output_` row (`xlu.hpp`). A move's leftover stays, and the next pop takes it before any new tile.
+  - It leaves a result popped in part as it is: the next pops take the rest before any new tile, as those of the v6e's
+    transpose FIFO, which only an explicit clear empties. A tile whose result finds no room in `output_` waits in
+    `buffer_` until the pops make it.
   - It updates `box_`, records pattern entries, pushes `vl` `Element` rows into `input_` (filled from `rs2` on the
     functional host) and completes in the same cycle (`xlu.hpp`). Issued at t, the head works at t + 1, so the
     rows are in `input_` from t + 2.
@@ -78,7 +79,7 @@ Everything is in program order: only the head of `insns()` works, and a pop at t
     pushed` and `after_entries == out`. If not, `fail(in, why, 201)`: `XLU ERROR: the pre stage walks N columns but
     lane 0 carries M pattern entries (SIMM5 S)` (`post` for the after stage; `xlu.hpp`). The entries are plain
     counts, so this fault occurs on both hosts. It does not spend `issue_`.
-  - At the start the pop updates `left_`, `keep_` (a move keeps, a fold or exchange does not) and `box_`
+  - At the start the pop updates `left_` and `box_`
     (`xlu.hpp`).
   - A first pop with `pushed > 0` waits until `buffer_.length() >= pushed`, takes the whole tile, computes the result
     on the functional host and pushes one `Result{out}` into `pipeline_` (`xlu.hpp`).
