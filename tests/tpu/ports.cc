@@ -41,6 +41,7 @@ class Run {
                                 {"vpu_num_lanes", "4"},
                                 {"tpu_sfu_latency_cycles", "4"},
                                 {"tpu_sfu_queue_registers", "16"},
+                                {"tpu_sfu_issue_width", "1"},
                                 {"tpu_misc_issue_width", "2"},
                                 {"tpu_misc_latency_cycles", "1"},
                                 {"tpu_xlu_fold_latency_cycles", "3"},
@@ -51,6 +52,8 @@ class Run {
                                 {"tpu_xlu_output_entries", "65535"},
                                 {"tpu_xlu_issue_width", "1"},
                                 {"tpu_xlu_bytes_per_cycle", "16"},
+                                {"tpu_xlu_fold_elements_per_cycle.f32", "1"},
+                                {"tpu_xlu_fold_elements_per_cycle.bf16", "2"},
                                 {"vpu_spad_size_kb_per_lane", "512"}};
                             const auto found = machine.find(key);
                             return found == machine.end() ? nullptr : found->second.c_str();

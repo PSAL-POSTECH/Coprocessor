@@ -439,6 +439,10 @@ its room allow; several heads can go in one cycle (`mxu.hpp:90-95`,
                            vmatpush     vmatmul
 ```
 
+Pushes and pops of one array may be further apart than a cycle: `tpu_mxu_push_cycles`,
+`tpu_mxu_xpose_push_cycles` and `tpu_mxu_pop_cycles`
+([keys](#keys-read-from-the-machine-description)).
+
 So one array can take a weights' instruction, an inputs' instruction and a
 `vpop` in one cycle. These follow the v6e's bundles: two MXU slots shared by
 its MXUs (`tpu_mxu_issue_slots: 2`), and a `vpop` of an MXU in the same bundle as a
@@ -928,14 +932,16 @@ slot of a VLIW TPU (`examples/tpu/gem5/vpu_config.py`, `MinorVALU` and
 The two machines side by side, on 64 independent vector ops between two
 statistics dumps.
 "Busy" is `system.cpu.units.Vpu.admitted`, the cycles any vector unit was
-occupied:
+occupied. A VALU here is `vpu_valu_arith_latency_cycles`, 2, deep and holds
+every op that long, so 64 ops at 4 a cycle are 17 busy cycles, and an op with no
+other near it is 2; and 8 vector operations, not 4, can issue behind a result that is not ready:
 
 ```
  64 ops                       generic tpu machine       v6e machine
- vfadd only                   busy 16 of 34 cycles      busy 16 of 34 cycles    4 a cycle on both
- vfadd and vfmul in turn      busy  8 of 27 cycles      busy 16 of 34 cycles    8 a cycle -> 4 a cycle
+ vfadd only                   busy 16 of 34 cycles      busy 17 of 35 cycles    4 a cycle on both
+ vfadd and vfmul in turn      busy  8 of 27 cycles      busy 17 of 35 cycles    8 a cycle -> 4 a cycle
    (tests/tpuv6e/valu.S)
- vfredusum.vs only            busy 16 of 35 cycles      busy 32 of 50 cycles    two VALU ops each
+ vfredusum.vs only            busy 16 of 35 cycles      busy 33 of 51 cycles    two VALU ops each
 ```
 
 `tests/tpuv6e/run.sh` asserts the `valu.S` row on the v6e machine. The rest
@@ -979,6 +985,9 @@ integer units last in the pool (`funcUnits29` and `30` here, so the units
 before them keep their indices). They make up for the CPU not being a VLIW
 machine; they are not counts of the v6e.
 [`examples/tpu/README.md`](../tpu/README.md) says why and what they change.
+The scalar units' rates and latencies
+are not the v6e's either: RVV code spends scalar instructions on the addresses
+that a v6e vector load or store holds in itself.
 
 ## Keys read from the machine description
 
@@ -1014,6 +1023,18 @@ required", `examples/required.hpp`). The matrix unit's (`mxu.hpp`):
   (rows a cycle: registers times it; int8 twice bfloat16, 8-bit floats at its
   rate; a format not in the mapping is refused); see
   [`examples/tpuv3`](../tpuv3/README.md#the-models-source).
+- **`tpu_mxu_push_cycles`**, **`tpu_mxu_xpose_push_cycles`**, a member for each format of
+  `tpu_mxu_macs_per_pe` (and `f32` where `tpu_mxu_single_inputs` is 1), the v6e's 4 and 8 (`f32`
+  2 and 4): the cycles each vector register of a `vmatpush` (a transposed one) holds back the next of
+  its array, whatever the next one's format: a push of a group of four registers of bfloat16, 16. A
+  `vmatmul` that latches starts at the earliest a cycle before that next push could. A `vmatprep`
+  does not wait. 0: no wait, whatever the group.
+- **`tpu_mxu_pop_cycles`** (`f32`, `int32`: what the `vpop` writes), the v6e's 2 and 1: the
+  cycles each register of a `vpop` holds back the next of its array; one that adds the next array's
+  rows counts for both. 0: no wait. A group's own rows still arrive together.
+
+  These wait at the head of `insns()`, which is one queue over the arrays: a run of pushes or
+  pops of one array holds up the other array's behind it.
 
 The other units read the `tpu_sfu_*`, `tpu_misc_*` and `tpu_xlu_*` keys and the
 DMA's keys, as [the tpu example's key list](../tpu/README.md#keys-read-from-the-machine-description)

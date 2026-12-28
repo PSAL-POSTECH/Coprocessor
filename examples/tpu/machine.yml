@@ -3,6 +3,7 @@ vpu_num_lanes: 128
 vpu_vector_length_bits: 256
 tpu_sfu_latency_cycles: 10
 tpu_sfu_queue_registers: 16
+tpu_sfu_issue_width: 1
 tpu_misc_issue_width: 2
 tpu_misc_latency_cycles: 1
 tpu_xlu_fold_latency_cycles: 10
@@ -13,6 +14,7 @@ tpu_xlu_input_entries: 256
 tpu_xlu_output_entries: 65535
 tpu_xlu_issue_width: 1
 tpu_xlu_bytes_per_cycle: 512
+tpu_xlu_fold_elements_per_cycle: {f32: 1, bf16: 2}
 core_freq_mhz: 1000
 vpu_bus_clock_mhz: 8000
 vpu_bus_width_bytes: 64

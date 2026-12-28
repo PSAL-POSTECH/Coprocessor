@@ -59,7 +59,7 @@ same() {
 }
 
 # close <name> <what>: the program's output against what the old Spike printed (<name>.from-old-spike.xz) for the six
-# functions it had, and against 2^x, log2 and 1/x worked out from the inputs the program prints last, element by
+# functions it had, and against 2^x, log2, 1/x and 1/sqrt(x) worked out from the inputs the program prints last, element by
 # element and not bit for bit: the functions are the host's libm, which differs a little from one host to another. A
 # NaN is to be a NaN, of any sign or payload (x86-64 and AArch64 make different default NaNs); every other result
 # within 4 ulps, each libm being a couple of ulps from the true value.
@@ -69,11 +69,11 @@ close() {
   why=$(python3 - "$OUT/$name.out" "$HERE/$name.from-old-spike.xz" <<'EOF'
 import lzma, math, struct, sys
 got, was = open(sys.argv[1], "rb").read(), lzma.open(sys.argv[2]).read()
-# special.c's runs: nine of singles, each the four lanes in turn, then the inputs; the old Spike printed the first six
+# special.c's runs: ten of singles, each the four lanes in turn, then the inputs; the old Spike printed the first six
 # of its seven (its seventh, exp, is not a function the EUP computes)
 n = 4 * 4096
-if len(got) != 10 * n * 4:
-    sys.exit(f"{len(got)} bytes, not {10 * n * 4}")
+if len(got) != 11 * n * 4:
+    sys.exit(f"{len(got)} bytes, not {11 * n * 4}")
 ULPS = 4
 worst, beyond = 0, 0
 def ulps(a, b):
@@ -101,8 +101,10 @@ def log2(x):
     return math.nan if x < 0 else -math.inf if x == 0 else math.log2(x)
 def rcp(x):
     return math.copysign(math.inf, x) if x == 0 else math.copysign(0.0, x) if math.isinf(x) else 1.0 / x
-for r, f in ((6, exp2), (7, log2), (8, rcp)):
-    for a, bits in zip(run(got, r), run(got, 9)):
+def rsqrt(x):
+    return math.copysign(math.inf, x) if x == 0 else math.nan if x < 0 else 0.0 if x == math.inf else 1.0 / math.sqrt(x)
+for r, f in ((6, exp2), (7, log2), (8, rcp), (9, rsqrt)):
+    for a, bits in zip(run(got, r), run(got, 10)):
         x = struct.unpack("<f", struct.pack("<I", bits))[0]
         try:
             want = single(math.nan if math.isnan(x) else f(x))
@@ -126,7 +128,7 @@ if [ "$rc" = 0 ] && grep -q "^eup ok" "$OUT/eup.out"; then printf 'PASS'; else p
 echo "  sfu_push and sfu_pop: two groups of 2^x popped in push order, every element exact; log2 and 1/x exact on powers of two, pushed behind one another and popped in order ($(head -1 "$OUT/eup.out"), exit $rc)"
 
 echo "-- as the old Spike did it"
-close special "the nine functions of sfu_push (six against the old Spike, 2^x, log2 and 1/x against libm): 4096 singles a lane"
+close special "the ten functions of sfu_push (six against the old Spike, 2^x, log2, 1/x and 1/sqrt(x) against libm): 4096 singles a lane"
 same lanes from-old-spike.sha256 "vlane_idx at every element width" -- cross_lane lanes
 same cross this-model.sha256 "the cross-lane unit: each of its 24 operations, with the patterns it reads, and a move's tile behind the last one's rest" -- cross_lane 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
 same dma from-old-spike.sha256 "the DMA: 300 descriptors, an mvin and an mvout each" --base-path -- dma 0 300
@@ -171,7 +173,7 @@ refused() {
 }
 echo "-- what the model does not carry out"
 refused doubles 1 "tpu: sfu_push: an element of 64 bits is not supported"
-refused eup-function 1 "tpu: sfu_push: function 9 is none of the 9 it computes"
+refused eup-function 1 "tpu: sfu_push: function 10 is none of the 10 it computes"
 refused pattern 201 "XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)"
 refused xlu-pop 1 "tpu: xlu pop: 8 elements asked, 3 left"
 refused bf16-argmax 1 "tpu: xlu push_reduce: fold 3 of 16-bit elements; every fold takes f32, max, min and sum also bf16"

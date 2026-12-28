@@ -6,3 +6,4 @@ tpu_xlu_exchange_16bit_latency_cycles: 3
 tpu_xlu_input_entries: 8
 tpu_xlu_move_latency_cycles: 3
 tpu_xlu_bytes_per_cycle: 1024
+tpu_xlu_fold_elements_per_cycle: {f32: 2, bf16: 4}

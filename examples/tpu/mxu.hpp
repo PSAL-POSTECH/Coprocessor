@@ -1,7 +1,11 @@
 // A TPU model's matrix unit: `tpu_mxu_units` arrays of tpu_mxu_registers x lanes each way, an
 // operand that many registers; tpu_mxu_issue_slots sets its issue slots, and tpu_mxu_macs_per_pe, a mapping of bf16,
 // int8 and fp8 to the multiply-accumulates a processing element does a cycle for that format (its rows a cycle:
-// tpu_mxu_registers times them); a format not in the mapping is refused. The rest are required. Each
+// tpu_mxu_registers times them); a format not in the mapping is refused. The rest are required. An array's
+// vmatpush follows its last by the cycles tpu_mxu_push_cycles states for the last one's format
+// (tpu_mxu_xpose_push_cycles if that one was transposed) for each vector register that one read, a latching vmatmul
+// by one less; its vpop follows its last by tpu_mxu_pop_cycles, by what that one wrote, for each register it wrote.
+// 0 is no wait, however many registers. Each
 // array: an input queue -> a line of tpu_mxu_delay_cycles -> one output queue per half of its
 // columns. The field at 19:15: [1:0] what
 // a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0 a single, an operand format only where the
@@ -140,6 +144,16 @@ class Mxu : public cp::Unit {
       macs_[format] = static_cast<uint32_t>(macs);
     }
     singles_ = config.get(SINGLES_KEY) && config.uint(SINGLES_KEY, 0) != 0;
+    register_words_ = static_cast<uint32_t>(config.uint("vpu_vector_length_bits", 256) / 32);
+    for (uint32_t format = 0; format <= FORMAT; format++) {
+      const bool taken = format == 0 ? singles_ : macs_[format] != 0;
+      push_cycles_[0][format] = taken ? cycles(config, PUSH_KEYS[format], "the cycles a register of a vmatpush holds back its array's next") : 0;
+      push_cycles_[1][format] =
+          taken ? cycles(config, XPOSE_PUSH_KEYS[format], "the cycles a register of a transposed vmatpush holds back its array's next") : 0;
+    }
+    for (uint32_t format = 0; format <= INT8; format++) {
+      pop_cycles_[format] = cycles(config, POP_KEYS[format], "the cycles a register of a vpop holds back its array's next");
+    }
     const uint64_t stages = required(config, DELAY_KEY, "the cycles of each array's line");
     if (stages < 1 || stages > UINT32_MAX) {
       throw cp::ParamError(DELAY_KEY, config.get(DELAY_KEY), "is not a delay in cycles");
@@ -219,7 +233,8 @@ class Mxu : public cp::Unit {
   // One array's state: whether each operand's upper half is held, of how many rows and of which
   // kind; whether a push has staged weights, and a latch made them active; and whether the staged
   // and the active weights are int8; and whether the staged and the active weights hold an upper half of
-  // the columns, which the pushes since the last latch brought.
+  // the columns, which the pushes since the last latch brought; and the first cycles the array takes its next
+  // vmatpush, latching vmatmul and vpop in.
   struct State {
     bool     held[2]       = {false, false};
     uint64_t rows[2]       = {0, 0};
@@ -230,6 +245,9 @@ class Mxu : public cp::Unit {
     bool     latched       = false;
     bool     staged_int8   = false;
     bool     active_int8   = false;
+    Cycle    next_push     = 0;
+    Cycle    next_latch    = 0;
+    Cycle    next_pop      = 0;
   };
 
   // The outputs of one vmatmul (Spike), made when it is can_start out: `rows` x `width` 32-bit
@@ -362,6 +380,18 @@ class Mxu : public cp::Unit {
 
   static bool is(const cp_insn &insn, const cp::Encoding &e) {
     return (insn.bits & e.mask) == e.match;
+  }
+
+  // The vector registers an operand of `vl` words spans.
+  uint32_t registers_of(uint32_t vl) const { return (vl + register_words_ - 1) / register_words_; }
+
+  // A required number of cycles.
+  static uint32_t cycles(const cp::Params &config, const char *key, const char *what) {
+    const uint64_t value = examples::required(config, key, what);
+    if (value > 65535) {
+      throw cp::ParamError(key, config.get(key), "is not a number of cycles: 0 to 65535");
+    }
+    return static_cast<uint32_t>(value);
   }
 
   // The instruction's field: sf.vc.iv's rs1 (an immediate); a masked vmatprep's is its encoding's format.
@@ -566,12 +596,20 @@ class Mxu : public cp::Unit {
                      half ? "upper" : "lower", static_cast<size_t>(more->size())));
         return true;
       }
+      if (now() < a.state.next_pop || (next && now() < next->state.next_pop)) {
+        moved();
+        return false;
+      }
       if (out.length() < vl || (more && more->length() < vl) || pop_.available() < vl ||
           !a.pop_issue.available() || (next && !next->pop_issue.available())) {
         return false;
       }
       if (!a.pop_issue.utilize(1) || (next && !next->pop_issue.utilize(1)) || !pop_.utilize(vl)) {
         std::abort();
+      }
+      a.state.next_pop = now() + Cycle{pop_cycles_[field & FORMAT]} * registers_of(vl);
+      if (next) {
+        next->state.next_pop = a.state.next_pop;
       }
 
       std::vector<Out> rows;
@@ -617,6 +655,11 @@ class Mxu : public cp::Unit {
     const bool      weights = is(insn, VMATPUSH) || (is_prep(insn) && !(field & SECOND));
     cp::Port      &slot    = weights ? a.weight_issue : a.input_issue;
     const uint64_t  rows    = uint64_t{vl} * rows_in_word(field);
+    if ((is(insn, VMATPUSH) && now() < a.state.next_push) ||
+        (is(insn, VMATMUL) && (field & LATCH) && now() < a.state.next_latch)) {
+      moved();
+      return false;
+    }
     if (!issue_.available() || (is(insn, VMATMUL) && a.input.available() < rows) ||
         !slot.utilize(1) || !issue_.utilize(1)) {
       return false;
@@ -663,6 +706,10 @@ class Mxu : public cp::Unit {
     a.state.staged_upper |= (field_of(insn) & XPOSE) ? half == 2 : a.state.held[WEIGHTS];
     a.state.held[WEIGHTS] = false;
     a.state.pushed        = true;
+    const Cycle wait =
+        Cycle{push_cycles_[field_of(insn) & XPOSE ? 1 : 0][field_of(insn) & FORMAT]} * registers_of(insn.vl);
+    a.state.next_push     = now() + wait;
+    a.state.next_latch    = now() + (wait ? wait - 1 : 0);
     a.state.staged_int8   = (field_of(insn) & FORMAT) == INT8;
   }
 
@@ -1191,6 +1238,13 @@ class Mxu : public cp::Unit {
   static constexpr const char *MACS_KEYS[4]  = {"", "tpu_mxu_macs_per_pe.int8",
                                                 "tpu_mxu_macs_per_pe.fp8",
                                                 "tpu_mxu_macs_per_pe.bf16"};
+  // By format, 0 a single's: required for the formats the machine takes, and both of a vpop's.
+  static constexpr const char *PUSH_KEYS[4] = {"tpu_mxu_push_cycles.f32", "tpu_mxu_push_cycles.int8",
+                                               "tpu_mxu_push_cycles.fp8", "tpu_mxu_push_cycles.bf16"};
+  static constexpr const char *XPOSE_PUSH_KEYS[4] = {
+      "tpu_mxu_xpose_push_cycles.f32", "tpu_mxu_xpose_push_cycles.int8", "tpu_mxu_xpose_push_cycles.fp8",
+      "tpu_mxu_xpose_push_cycles.bf16"};
+  static constexpr const char *POP_KEYS[2] = {"tpu_mxu_pop_cycles.f32", "tpu_mxu_pop_cycles.int32"};
 
   cp::Port                    entry_{*this, "input", 1};
   Counter                      rows_{*this, "rows", 1};
@@ -1201,6 +1255,9 @@ class Mxu : public cp::Unit {
   cp::Port                    pop_{*this, "pop", 256};
   uint32_t                     registers_    = 1;
   uint32_t                     macs_[4]      = {0, 0, 0, 0};
+  uint32_t                     push_cycles_[2][4] = {};
+  uint32_t                     pop_cycles_[2] = {};
+  uint32_t                     register_words_ = 8;
   bool                         singles_      = false;
   size_t                       units_        = 1;
 };

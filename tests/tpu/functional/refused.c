@@ -1,7 +1,7 @@
 // What the model cannot carry out, one per run. Usage: refused <which>
 #include "common.h"
 
-kernel k_eup_push_64, k_cross_pop_32, k_cross_fold_argmax_16, k_eup_push_9_32;
+kernel k_eup_push_64, k_cross_pop_32, k_cross_fold_argmax_16, k_eup_push_10_32;
 kernel_with k_cross_push_32;
 
 // One row of four words along the split axis, a word per lane.
@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
   if (!strcmp(which, "doubles")) {     // a push of 64-bit elements
     k_eup_push_64(spad(0, 0), 0, 1);
   } else if (!strcmp(which, "eup-function")) {  // a push whose field names no function
-    k_eup_push_9_32(spad(0, 0), 0, 1);
+    k_eup_push_10_32(spad(0, 0), 0, 1);
   } else if (!strcmp(which, "pattern")) {     // a shuffle by a pattern that was never given
     k_cross_push_32(spad(0, 0), 0, 1, 16, 0);
     k_cross_pop_32(0, spad(0, 0), 1);

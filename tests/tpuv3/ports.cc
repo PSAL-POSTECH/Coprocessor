@@ -27,6 +27,7 @@ int main(int argc, char **argv) {
                               {"vpu_num_lanes", "4"},
                               {"tpu_sfu_latency_cycles", "10"},
                               {"tpu_sfu_queue_registers", "16"},
+                              {"tpu_sfu_issue_width", "1"},
                               {"tpu_misc_issue_width", "2"},
                               {"tpu_misc_latency_cycles", "1"},
                               {"tpu_xlu_fold_latency_cycles", "10"},
@@ -37,12 +38,20 @@ int main(int argc, char **argv) {
                               {"tpu_xlu_output_entries", "65535"},
                               {"tpu_xlu_issue_width", "1"},
                               {"tpu_xlu_bytes_per_cycle", "16"},
+                              {"tpu_xlu_fold_elements_per_cycle.f32", "1"},
+                              {"tpu_xlu_fold_elements_per_cycle.bf16", "2"},
                               {"tpu_mxu_queue_entries", "256"},
                               {"tpu_mxu_units", "1"},
                               {"tpu_mxu_registers", "1"},
                               {"tpu_mxu_issue_slots", "1"},
                               {"tpu_mxu_macs_per_pe.bf16", "1"},
                               {"tpu_mxu_macs_per_pe.int8", "1"},
+                              {"tpu_mxu_push_cycles.bf16", "0"},
+                              {"tpu_mxu_push_cycles.int8", "0"},
+                              {"tpu_mxu_xpose_push_cycles.bf16", "0"},
+                              {"tpu_mxu_xpose_push_cycles.int8", "0"},
+                              {"tpu_mxu_pop_cycles.f32", "0"},
+                              {"tpu_mxu_pop_cycles.int32", "0"},
                               {"tpu_mxu_delay_cycles", "7"}};
                           const auto found = machine.find(key);
                           return found == machine.end() ? nullptr : found->second.c_str();
