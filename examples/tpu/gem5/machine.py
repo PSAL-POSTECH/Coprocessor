@@ -88,6 +88,11 @@ class MultiBankMemorySystem():
     def get_ctrls(self):
         return self.mem_ctrls
 
+# The instructions, by the model's names, that take VALU slots besides their unit's, under the key that says how many
+# for each register.
+VALU_SLOTS = {"tpu_misc_valu_slots": ["pack", "unpack_lo", "unpack_hi", "unpack_b11", "minimum", "maximum"],
+              "tpu_sfu_push_valu_slots": ["sfu_push"]}
+
 def values(settings, path):
     def value(key, what):
         if key not in settings:
@@ -132,6 +137,10 @@ def machine(args, pool, scratchpad):
             unit.coprocessorModel = args.model
             unit.coprocessorConfigKeys = list(settings.keys())
             unit.coprocessorConfigValues = list(settings.values())
+            slots = {insn: value(key, f"the VALU slots {insn} takes for each register")
+                     for key, insns in VALU_SLOTS.items() for insn in insns}
+            unit.coprocessorSlotInsns = list(slots.keys())
+            unit.coprocessorSlotsPerRegister = list(slots.values())
 
     system.mem_ranges = [AddrRange(start=0, size=f"{value('vpu_memory_size_gb', 'size of the physical memory')}GiB")]
 

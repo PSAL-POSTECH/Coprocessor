@@ -316,7 +316,9 @@ The state may change in three places:
 
 ### How many overlap is the model's choice
 
-An accepted instruction does not hold gem5's functional unit. The model
+An accepted instruction does not hold gem5's functional unit (a machine may
+make it take slots of the CPU's vector units before its issue:
+[gem5 adapter, Issue](adapters/gem5/README.md#3-issue)). The model
 decides in `can_accept`, from its own state, how many it takes:
 
 - one at a time: `return !in_flight_ && now >= busy_until_;`
