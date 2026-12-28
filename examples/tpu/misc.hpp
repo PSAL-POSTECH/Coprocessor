@@ -152,16 +152,6 @@ class Misc : public cp::Unit {
     return "";
   }
 
-  // A float rounded to bf16, to nearest-even; a NaN stays a quiet NaN.
-  static uint32_t float_to_bf16(float f) {
-    uint32_t u;
-    std::memcpy(&u, &f, sizeof u);
-    if ((u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu)) {
-      return (u >> 16) | 0x40u;
-    }
-    return (u + 0x7FFFu + ((u >> 16) & 1u)) >> 16;
-  }
-
   // pack: f32 registers packed into bf16, two to a 32-bit word, as the v6e's VPU packs. vd's vl
   // words are vs2's vl elements then vs1's, element 2w in the low half of word w.
   static void pack(const cp::ExecContext &ctx, const Insn &insn) {

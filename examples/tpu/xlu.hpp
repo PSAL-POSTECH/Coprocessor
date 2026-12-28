@@ -416,10 +416,10 @@ class Xlu : public cp::Unit {
           "argmin (4)",
           field);
     }
-    if (bits != 32 && !(bits == 16 && (field == FOLD_MAX || field == FOLD_MIN))) {
+    if (bits != 32 && !(bits == 16 && (field == FOLD_MAX || field == FOLD_MIN || field == FOLD_SUM))) {
       return message(
-          "xlu push_reduce: fold %u of %u-bit elements; every fold takes f32, max and min also "
-          "bf16",
+          "xlu push_reduce: fold %u of %u-bit elements; every fold takes f32, max, min and "
+          "sum also bf16",
           field, bits);
     }
     return "";
@@ -760,7 +760,7 @@ class Xlu : public cp::Unit {
         }
         uint32_t bits;
         std::memcpy(&bits, &acc, sizeof bits);
-        result.emplace_back(lanes, kind >= FOLD_ARGMAX ? at : bf16 ? bits >> 16 : bits);
+        result.emplace_back(lanes, kind >= FOLD_ARGMAX ? at : bf16 ? float_to_bf16(acc) : bits);
       }
       return result;
     }

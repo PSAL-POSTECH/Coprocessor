@@ -1,7 +1,7 @@
 // What the model cannot carry out, one per run. Usage: refused <which>
 #include "common.h"
 
-kernel k_eup_push_16, k_eup_push_64, k_cross_pop_32, k_cross_fold_sum_16, k_eup_push_9_32;
+kernel k_eup_push_64, k_cross_pop_32, k_cross_fold_argmax_16, k_eup_push_9_32;
 kernel_with k_cross_push_32;
 
 // One row of four words along the split axis, a word per lane.
@@ -24,9 +24,7 @@ static uint32_t memory[4];
 
 int main(int argc, char **argv) {
   const char *which = argc == 2 ? argv[1] : "";
-  if (!strcmp(which, "halves")) {             // a push of 16-bit elements
-    k_eup_push_16(spad(0, 0), 0, 1);
-  } else if (!strcmp(which, "doubles")) {     // a push of 64-bit elements
+  if (!strcmp(which, "doubles")) {     // a push of 64-bit elements
     k_eup_push_64(spad(0, 0), 0, 1);
   } else if (!strcmp(which, "eup-function")) {  // a push whose field names no function
     k_eup_push_9_32(spad(0, 0), 0, 1);
@@ -36,13 +34,13 @@ int main(int argc, char **argv) {
   } else if (!strcmp(which, "xlu-pop")) {     // a cross-lane pop of more than is left
     k_cross_push_32(spad(0, 0), 0, 3, 0, 0);
     k_cross_pop_32(0, spad(0, 0), 8);
-  } else if (!strcmp(which, "bf16-sum")) {    // a fold the v6e has no bf16 form of: its lane sum is taken in f32
-    k_cross_fold_sum_16(spad(0, 0), 0, 4);
+  } else if (!strcmp(which, "bf16-argmax")) {  // a fold with no bf16 form
+    k_cross_fold_argmax_16(spad(0, 0), 0, 4);
   } else if (!strcmp(which, "overflow")) {    // a transfer to the end of a lane's scratchpad
     DMA(7, &row, &row);
     DMA(2, memory, spad(0, LANE_BYTES));
   } else {
-    puts("usage: refused halves | doubles | eup-function | pattern | xlu-pop | bf16-sum | overflow");
+    puts("usage: refused doubles | eup-function | pattern | xlu-pop | bf16-argmax | overflow");
     return 2;
   }
   puts("it ran");

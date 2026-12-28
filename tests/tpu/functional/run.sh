@@ -157,7 +157,7 @@ if [ "$rc" = 0 ] && [ "$(grep -c ", 0 wrong" "$OUT/minmax.out")" = 2 ]; then pri
 echo "  the f32 minimum and maximum (sf.vc.v.vv 0x0, 0x1): $(tail -n1 "$OUT/minmax.out") (exit $rc)"
 on_model xlu_fold -- xlu_fold; rc=$?
 if [ "$rc" = 0 ] && grep -Fxq "xlu_fold: all pass" "$OUT/xlu_fold.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
-echo "  the cross-lane fold (sf.vc.ivv 2, max, sum, min, argmax, argmin; bf16 max, min): $(tail -n1 "$OUT/xlu_fold.out") (exit $rc)"
+echo "  the cross-lane fold (sf.vc.ivv 2, max, sum, min, argmax, argmin; bf16 max, min, sum): $(tail -n1 "$OUT/xlu_fold.out") (exit $rc)"
 on_model xlu_pattern -- xlu_pattern; rc=$?
 if [ "$rc" = 0 ] && grep -Fxq "xlu_pattern: all pass" "$OUT/xlu_pattern.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  the cross-lane set pattern (sf.vc.ivv 3): kept across pops, taken by each push as it issues: $(tail -n1 "$OUT/xlu_pattern.out") (exit $rc)"
@@ -170,12 +170,11 @@ refused() {
   echo "  refused: $3 (exit $rc)"
 }
 echo "-- what the model does not carry out"
-refused halves 1 "tpu: sfu_push: an element of 16 bits is not supported"
 refused doubles 1 "tpu: sfu_push: an element of 64 bits is not supported"
 refused eup-function 1 "tpu: sfu_push: function 9 is none of the 9 it computes"
 refused pattern 201 "XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)"
 refused xlu-pop 1 "tpu: xlu pop: 8 elements asked, 3 left"
-refused bf16-sum 1 "tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16"
+refused bf16-argmax 1 "tpu: xlu push_reduce: fold 3 of 16-bit elements; every fold takes f32, max, min and sum also bf16"
 refused overflow 200 "MVIN ERROR: Scratchpad address overflow: 0xd0080000"
 
 exit $failed

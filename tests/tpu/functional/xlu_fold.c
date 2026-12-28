@@ -1,12 +1,12 @@
 // The cross-lane unit's fold (xlu_push_reduce): tiles of f32 pushed in one or two pieces, folded across the
-// lanes by max, sum or min, popped whole; argmax and argmin of f32; max and min of bf16. Each column's answer is checked in every lane against the same fold done
+// lanes by max, sum or min, popped whole; argmax and argmin of f32; max, min and sum of bf16. Each column's answer is checked in every lane against the same fold done
 // here, lane after lane. Output: one line per case, and "xlu_fold: all pass" at the end when every case did.
 #include <math.h>
 
 #include "common.h"
 
 kernel k_cross_fold_max, k_cross_fold_sum, k_cross_fold_min, k_cross_fold_argmax, k_cross_fold_argmin,
-    k_cross_fold_max_16, k_cross_fold_min_16, k_cross_pop_16, k_cross_pop_32, k_cross_fold_max_last,
+    k_cross_fold_max_16, k_cross_fold_min_16, k_cross_fold_sum_16, k_cross_pop_16, k_cross_pop_32, k_cross_fold_max_last,
     k_cross_fold_sum_last;
 
 enum { MAX, SUM, MIN, ARGMAX, ARGMIN };
@@ -45,9 +45,11 @@ static void one(const char *what, kernel *fold, int kind, unsigned long first, u
   failed |= bad != 0;
 }
 
-// max and min of bf16 (e16): each column's answer, of 16 bits, is the bf16 of the max or min of the bf16 values.
+// max, min and sum of bf16 (e16): each column's answer, of 16 bits, is the bf16 of the max, min or f32 sum of the bf16
+// values, to nearest-even.
 static void bf16(const char *what, kernel *fold, int kind, unsigned long depth) {
   uint16_t want[64];
+  float sum[64] = {0};
   for (unsigned lane = 0; lane < LANES; lane++)
     for (unsigned long k = 0; k < depth; k++) {
       const float f = (float)((int32_t)random32() % 2001) / 64.0f;
@@ -58,7 +60,13 @@ static void bf16(const char *what, kernel *fold, int kind, unsigned long depth) 
       float xv, wv;
       bits = (uint32_t)x << 16, memcpy(&xv, &bits, 4);
       bits = (uint32_t)want[k] << 16, memcpy(&wv, &bits, 4);
-      if (lane == 0 || (kind == MAX ? xv > wv : xv < wv)) want[k] = x;
+      if (kind == SUM) {
+        sum[k] += xv;
+        memcpy(&bits, &sum[k], 4);
+        want[k] = (uint16_t)((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16);
+      } else if (lane == 0 || (kind == MAX ? xv > wv : xv < wv)) {
+        want[k] = x;
+      }
     }
   if (fold(spad(0, IN), 0, depth) != depth) puts("a push did not take every element");
   for (unsigned lane = 0; lane < LANES; lane++) memset(spad(lane, OUT), 0xA5, 2 * depth);
@@ -158,6 +166,7 @@ int main(void) {
   one("argmin", k_cross_fold_argmin, ARGMIN, 16, 16);
   bf16("bf16 max", k_cross_fold_max_16, MAX, 16);
   bf16("bf16 min", k_cross_fold_min_16, MIN, 32);
+  bf16("bf16 sum", k_cross_fold_sum_16, SUM, 32);
   arg_ties();
   special();
   closed();

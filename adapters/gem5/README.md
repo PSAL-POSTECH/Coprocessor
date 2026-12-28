@@ -3,7 +3,7 @@
 This page shows how gem5 loads a model `.so` and drives its timing face. The
 code is not in this repository. It is on branch `vcix` of `PSAL-POSTECH/gem5`,
 on top of upstream gem5 `stable` (25.1.0.1, `f5c5a6e390`). The pinned release
-is `GEM5_RELEASE` in `setup/versions.env` (`vcix-v0.3.6`). File paths below
+is `GEM5_RELEASE` in `setup/versions.env` (`cp-v0.5.2`). File paths below
 under `src/` are in that gem5 tree.
 
 The branch carries no accelerator. It hands every custom-1 and custom-2
@@ -234,7 +234,7 @@ gem5's. Build models hidden:
 
 **The header.** gem5 keeps a copy of the interface header at
 `src/cpu/minor/coprocessor.h`. It must stay byte-identical to
-`include/coprocessor.h` here. At `vcix-v0.3.6` it is. No test compares the gem5
+`include/coprocessor.h` here. At `cp-v0.5.2` it is. No test compares the gem5
 copy; the ABI version check at load is what catches a mismatch.
 
 <details><summary>Reproduce</summary>
@@ -557,6 +557,11 @@ These are on the same branch but are not about the accelerator interface:
 - `SpmXBar`, a zero-latency bus for scratchpad memory.
 - `MultiPortScratchpad`: a memory with `load_ports`, `store_ports` and
   `access_ports` per cycle and a fixed latency (`src/mem/MultiPortScratchpad.py`).
+  A masked read takes as many load ports as words in its fullest of `sublanes`.
+- RISC-V: `strided_load_one_access` (`RiscvISA`), an unmasked strided load reads a
+  register in one access; off by default.
+- MinorCPU: `vsetSameCycle`, a vector instruction may issue in the cycle of the vset
+  before it; off by default.
 - MinorCPU: the memory issue limit holds back only memory references.
 - MinorCPU: the `unit` statistics of an FU ([Statistics](#8-statistics)).
 - m5ops: `resetstats`, `dumpstats` and `dumpresetstats` act at once and take

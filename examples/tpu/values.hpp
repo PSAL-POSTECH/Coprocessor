@@ -95,6 +95,16 @@ constexpr Narrow HALF{10, 5, true};
 constexpr Narrow E4M3{3, 4, false};
 constexpr Narrow E5M2{2, 5, true};
 
+// A float rounded to bf16, to nearest-even; a NaN stays a quiet NaN.
+inline uint32_t float_to_bf16(float f) {
+  uint32_t u;
+  std::memcpy(&u, &f, sizeof u);
+  if ((u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu)) {
+    return (u >> 16) | 0x40u;
+  }
+  return (u + 0x7FFFu + ((u >> 16) & 1u)) >> 16;
+}
+
 // A bfloat16 as a single: its bits are the single's upper half. Every NaN is the default NaN.
 inline float bf16_to_float(uint16_t bits) {
   const uint32_t wide = (bits & 0x7f80) == 0x7f80 && (bits & 0x7f)

@@ -121,9 +121,11 @@ the EUP, then the head instruction works (`issue_head()`):
   `vd` and completes with the last. A pop with nothing left anywhere (input
   queue, EUP and output queue empty) is a `fail`:
   `tpu: sfu_pop: lane 0 has no pushed result left`.
-- Widths: singles only, for both. Another width is a `fail` as the
-  instruction reaches the head: a push on halves or doubles ends the run
-  ([below](#when-the-model-ends-a-run)).
+- Widths: singles (e32) and bf16 (e16), for both; a register either way, as the
+  v6e's `vexp2.f32` and `vexp2.bf16`. A bf16 element is computed as a single and
+  rounded to nearest-even. Another width is a `fail` as the instruction reaches
+  the head: a push on doubles ends the run
+  ([below](#when-the-model-ends-a-run)). So is a pop of another width than its push's.
 
 | field | f | field | f | field | f |
 |---|---|---|---|---|---|
@@ -534,11 +536,12 @@ pushes, by `xlu_pattern.c`.
 
 `xlu_push_reduce` (`sf.vc.ivv 0x2`) pushes a tile to be folded across the
 lanes. Its field is the fold: 0 max, 1 sum, 2 min, 3 argmax, 4 argmin, of f32
-(e32); max and min also of bf16 (e16), popped at 16 bits. The first pop after it
+(e32); max, min and sum also of bf16 (e16), popped at 16 bits. The first pop after it
 returns, in every lane, each column's fold over the lanes in lane order; argmax
 and argmin return the first lane holding the answer, as a 32-bit index. These
 are the v6e's `v{max,add,min}.xlane.f32`, `v{max,min}.index.xlane.f32`,
-`v{max,min}.xlane.bf16` and `vpop.xlane`. Every fold is timed as `xlu_push`.
+`v{max,add,min}.xlane.bf16` and `vpop.xlane`. A bf16 sum is taken in f32 and
+rounded once, to nearest-even, a choice of the model. Every fold is timed as `xlu_push`.
 
 The same tile as singles, lane L holding `10 L + k` in column k:
 
@@ -564,16 +567,16 @@ xlu_push_reduce field 2 (min)            field 3 (argmax)     field 4 (argmin)
   [xlu.hpp](xlu.hpp)):
   `tpu: xlu push: a tile of one kind takes a push of another (fold 2, or another width)`.
 - A fold the hardware has no form of is a `fault` too (`check_fields`,
-  [xlu.hpp](xlu.hpp)): a field above 4, or a bf16 sum,
-  argmax or argmin. For a bf16 sum:
-  `tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16`.
+  [xlu.hpp](xlu.hpp)): a field above 4, or a bf16 argmax or argmin. For a
+  bf16 argmax:
+  `tpu: xlu push_reduce: fold 3 of 16-bit elements; every fold takes f32, max, min and sum also bf16`.
 
 <details><summary>Reproduce</summary>
 
 The values: `show xlu`. `tests/tpu/functional/xlu_fold.c` checks every fold
-against C: max, sum, min, argmax and argmin of f32, max and min of bf16, tiles of
+against C: max, sum, min, argmax and argmin of f32, max, min and sum of bf16, tiles of
 one or two pushes, NaNs, signed zeros and argmax / argmin ties
-(`xlu_fold: all pass`). The bf16 sum message is the `bf16-sum` case of
+(`xlu_fold: all pass`). The bf16 argmax message is the `bf16-argmax` case of
 `refused.c`; the kind message is `show xlu-kind`, exit 1. Its gem5 timing is in
 [One tile, cycle by cycle](#one-tile-cycle-by-cycle).
 </details>
@@ -622,7 +625,7 @@ exit code and the text:
 exit 1    tpu: sfu_push: an element of 64 bits is not supported
 exit 201  XLU ERROR: the pre stage walks 1 columns but lane 0 carries 0 pattern entries (SIMM5 16)
 exit 1    tpu: xlu pop: 8 elements asked, 3 left
-exit 1    tpu: xlu push_reduce: fold 1 of 16-bit elements; every fold takes f32, max and min also bf16
+exit 1    tpu: xlu push_reduce: fold 3 of 16-bit elements; every fold takes f32, max, min and sum also bf16
 exit 200  MVIN ERROR: Scratchpad address overflow: 0xd0080000
 ```
 
@@ -870,6 +873,8 @@ vpu_store_buffer_stores_per_cycle  executeLSQMaxStoreBufferStoresPerCycle
 vpu_lsq_transfer_entries           executeLSQTransfersQueueSize
 vpu_vset_stall_cycles              vsetStallCycles: a vset decode resolves (vsetivli; vsetvli with rs1 = x0) is applied
                                    at decode, and a vector instruction after it waits this many cycles
+vpu_vset_same_cycle                vsetSameCycle: 1, that vector instruction may issue in the vset's own cycle, and the
+                                   stall has no effect; 0, from the next cycle on
 vpu_scalar_units                   scalar groups of the pool
 vpu_extra_int_units                IntAlu units last in the pool
 vpu_scalar_<fp|int|int_mul|int_div|pred|mem|misc>_latency_cycles   opLat of each scalar unit
@@ -890,7 +895,9 @@ vpu_spad_bank_interleave_bytes     bytes of a bank before the next
 vpu_spad_bandwidth_gb_per_s        bandwidth of all banks, shared evenly (GB/s)
 vpu_spad_bank_latency_ns           latency of a bank (ns)
 multiport_scratchpad:
-vpu_spad_<load|store|access>_ports load_ports, store_ports, access_ports
+vpu_spad_<load|store|access>_ports load_ports, store_ports, access_ports. An unmasked strided load is one access a
+                                   register, of as many load ports as elements in its fullest sublane (a 32-bit word of
+                                   VLEN): one at an odd stride in words
 vpu_spad_latency_cycles            latency
 ```
 
