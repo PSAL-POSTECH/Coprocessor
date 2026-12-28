@@ -42,6 +42,7 @@ class Run {
                                 {"tpu_sfu_latency_cycles", "4"},
                                 {"tpu_sfu_queue_registers", "16"},
                                 {"tpu_misc_issue_width", "2"},
+                                {"tpu_misc_latency_cycles", "1"},
                                 {"tpu_xlu_fold_latency_cycles", "3"},
                                 {"tpu_xlu_move_latency_cycles", "3"},
                                 {"tpu_xlu_exchange_32bit_latency_cycles", "3"},

@@ -613,7 +613,7 @@ v3.
 
 ### The functional unit pool
 
-`vliw_pool` with `vpu_valu_slots: 2` (`examples/tpu/gem5/vpu_config.py:226-232`), as the run's
+`vliw_pool` with `vpu_valu_slots: 2` (`examples/tpu/gem5/vpu_config.py:265-271`), as the run's
 `config.ini` lists it:
 
 ```

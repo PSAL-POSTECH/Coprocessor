@@ -208,7 +208,8 @@ takes `tpu_misc_issue_width` a cycle, 2 x that deep
 ([misc.hpp](misc.hpp)); at the next `cycle` each pops, spends
 one slot of the `issue` port, writes its values (Spike) and completes
 ([misc.hpp](misc.hpp)). So each is done one cycle after its
-issue.
+issue where `tpu_misc_latency_cycles` is 1, as here, and that many cycles
+after it on gem5 where it is more (2 on the v6e, its vector arithmetic's latency).
 
 `tests/tpu/one_cycle.S` runs an `sfu_push`, its `sfu_pop`, then the
 eight Misc instructions. On gem5 (`examples/gem5_se.py`, `build/tpu-trace.yml`)
@@ -663,6 +664,8 @@ Sfu
 Misc and the DMA
 - `tpu_misc_issue_width`: Misc instructions a cycle, the width of `issue`
   and of `insns()` (2 x the width deep); at least 1.
+- `tpu_misc_latency_cycles`: cycles from a Misc instruction's issue to its
+  completion on gem5; at least 1.
 - `vpu_spad_size_kb_per_lane` (optional): one lane's scratchpad. A transfer
   without it is a `fault`.
 - `vpu_spad_base_vaddr` (`0xD0000000`): where the scratchpad starts, written `0x...`.
@@ -876,7 +879,11 @@ vpu_vector_alus                    ALUs of Adder, Multiplier, Divider, Reduce, h
 vpu_vector_<add|mul|div|reduce|misc>_latency_cycles                opLat of those units and of Misc
 vliw_pool:
 vpu_valu_slots                     MinorVALUs, half in each vector group
-vpu_valu_latency_cycles            opLat of a MinorVALU
+vpu_valu_latency_cycles            opLat of a MinorVALU: select, move, compare and mask operations
+vpu_valu_arith_latency_cycles      every other vector operation, issue to its reader's issue; at least the opLat
+vpu_vector_load_latency_cycles     a vector load, issue to its reader's issue: from 1 to vpu_vector_load_store_latency_cycles
+                                   + vpu_spad_latency_cycles, what Minor takes by itself. Less, and the reader issues
+                                   before the response and commits after it
 banked_scratchpad:
 vpu_spad_banks                     SimpleMemory banks
 vpu_spad_bank_interleave_bytes     bytes of a bank before the next

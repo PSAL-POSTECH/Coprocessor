@@ -5,6 +5,7 @@ vpu_vector_length_bits: 256
 tpu_sfu_latency_cycles: 10
 tpu_sfu_queue_registers: 16
 tpu_misc_issue_width: 2
+tpu_misc_latency_cycles: 2
 tpu_xlu_fold_latency_cycles: 10
 tpu_xlu_move_latency_cycles: 10
 tpu_xlu_exchange_32bit_latency_cycles: 10
@@ -66,6 +67,8 @@ vpu_vector_config_latency_cycles: 1
 vpu_vector_load_store_latency_cycles: 1
 vpu_valu_slots: 4
 vpu_valu_latency_cycles: 1
+vpu_valu_arith_latency_cycles: 2
+vpu_vector_load_latency_cycles: 1
 vpu_spad_load_ports: 3
 vpu_spad_store_ports: 2
 vpu_spad_access_ports: 4

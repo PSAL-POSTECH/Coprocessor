@@ -1,5 +1,5 @@
-// A TPU's instructions with no timing of their own: tpu_misc_issue_width of them a cycle, each done
-// the cycle after its issue, when it writes its values: the lane number, the bf16 pack and unpack,
+// A TPU's vector arithmetic and moves with no unit of their own: tpu_misc_issue_width of them a
+// cycle, each done tpu_misc_latency_cycles after its issue: the lane number, the bf16 pack and unpack,
 // the E4M3B11 unpack, the f32 minimum and maximum that carry a NaN, and the DMA (dma.hpp), an
 // untimed side path whose time TOGSim counts. The encodings: custom-2 is lane number and compute,
 // custom-1 is DMA. pack is custom-2 sf.vc.v.vv funct6 10 (vd's vl words from vs2's vl elements then
@@ -17,7 +17,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../required.hpp"
@@ -60,12 +62,16 @@ class Misc : public cp::Unit {
     }
   }
 
-  // width a cycle; a slot is free the cycle after its pop, so 2 x width slots sustain it. A fresh
-  // Dma each time.
+  // width a cycle; a slot is free the cycle after its pop, so 2 x width slots sustain it, whatever
+  // the latency. A fresh Dma each time.
   void configure(const cp::Params &config) override {
     const uint64_t width = examples::required(config, WIDTH_KEY, "the instructions issued a cycle");
     if (width == 0) {
       throw cp::ParamError(WIDTH_KEY, "0", "is not an issue width: at least 1");
+    }
+    latency_ = examples::required(config, LATENCY_KEY, "the cycles from an issue to its result");
+    if (latency_ == 0) {
+      throw cp::ParamError(LATENCY_KEY, "0", "is not a latency: at least 1");
     }
     issue_.set_width(width);
     instructions_.set_capacity(width);
@@ -74,12 +80,18 @@ class Misc : public cp::Unit {
     dma_.configure(config);
   }
 
-  void reset() override { dma_.reset(); }
+  void reset() override {
+    dma_.reset();
+    waiting_.clear();
+  }
 
   // Up to the issue width of the instructions issued before this cycle: each writes its values and
   // is done. A transfer on a machine with no scratchpad is a fault (mvin2 and mvin3 are mvin's);
   // one that leaves the scratchpad (Spike only, where the values run) is Dma::INVALID_SPAD_ACCESS.
   void cycle() override {
+    for (; !waiting_.empty() && waiting_.front().first <= now(); waiting_.pop_front()) {
+      complete(waiting_.front().second);
+    }
     while (insns().length() && issue_.utilize(1)) {
       const Insn in = insns().pop();
       instructions_.add(1);
@@ -95,8 +107,10 @@ class Misc : public cp::Unit {
       }
       if (!why.empty()) {
         fail(in, why, Dma::INVALID_SPAD_ACCESS);
-      } else {
+      } else if (latency_ == 1 || functional()) {
         complete(in);
+      } else {
+        waiting_.emplace_back(now() + latency_ - 1, in);
       }
     }
   }
@@ -260,11 +274,14 @@ class Misc : public cp::Unit {
     }
   }
 
-  static constexpr const char *WIDTH_KEY = "tpu_misc_issue_width";
+  static constexpr const char *WIDTH_KEY   = "tpu_misc_issue_width";
+  static constexpr const char *LATENCY_KEY = "tpu_misc_latency_cycles";
 
   cp::Port   issue_{*this, "issue", 2};
   cp::Counter instructions_{*this, "instructions", 2};
   Dma         dma_;
+  Cycle       latency_ = 1;
+  std::deque<std::pair<Cycle, Insn>> waiting_;  // issued, and the cycle each is done
 };
 
 }  // namespace tpu
