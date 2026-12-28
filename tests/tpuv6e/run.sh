@@ -174,6 +174,13 @@ report "exit ${rc[mxu_slots-script]}, commits $(commits mxu_slots-script)" \
   "exit 0, commits vmatprep:1 vmatpush:2 vmatprep:2 vmatmul:2 vmatprep:3 vpop:20 vmatmul:19 vpop:19 vpop:20 vpop:20 vpop:34 vpop:18 vpop:19 vpop:19" \
   "mxu_slots-script: on the v6e machine, whose CPU issues 12 a cycle, insns() takes three a cycle, so the inputs' vmatpreps, the first vmatmul and the first pop enter a cycle earlier and wait a cycle longer at the head; every instruction is carried out in the cycle it is on gem5_se.py, the pop and the vmatmul still in one"
 
+machine_with "$HERE/mxu.yml" 'tpu_mxu_push_cycles: {bf16: 4, int8: 4, fp8: 4}' 'tpu_mxu_pop_cycles: {f32: 2, int32: 1}' \
+  > "$BUILD/tpuv6e-mxu-spaced.yml"
+on_gem5 mxu_slots-spaced mxu_slots "$BUILD/tpuv6e-mxu-spaced.yml"
+report "exit ${rc[mxu_slots-spaced]}, commits $(commits mxu_slots-spaced)" \
+  "exit 0, commits vmatprep:1 vmatpush:2 vmatprep:1 vmatmul:4 vmatprep:4 vpop:21 vmatmul:20 vpop:22 vpop:23 vpop:23 vpop:34 vpop:19 vpop:21 vpop:21" \
+  "mxu_slots with the v6e's spacing of pushes and pops: the vmatmul that latches is carried out 3 cycles after the vmatpush (a bfloat16 push takes 4), and each half's pop 2 cycles after the one before it, no longer 1; the first pop and the second input's vmatmul still go in one cycle"
+
 echo "-- special-function unit, 4 lanes: an EUP push of eight registers, then their pop"
 machine_with "$HERE/mxu.yml" 'tpu_mxu_queue_entries: 256' > "$BUILD/tpuv6e-sfu.yml"
 machine_with "$BUILD/tpuv6e-sfu.yml" 'tpu_sfu_latency_cycles: 4' > "$BUILD/tpuv6e-sfu-4.yml"

@@ -1,9 +1,9 @@
 // The EUP's functions on every lane, each a push and its pop: 4096 singles per lane. Output: per function, each lane's
-// results (erf, tanh, sin, cos, log, atan, 2^x, log2, 1/x), then each lane's inputs.
+// results (erf, tanh, sin, cos, log, atan, 2^x, log2, 1/x, 1/sqrt(x)), then each lane's inputs.
 #include "common.h"
 
 kernel k_eup_run_0_32, k_eup_run_1_32, k_eup_run_2_32, k_eup_run_3_32, k_eup_run_4_32, k_eup_run_5_32, k_eup_run_6_32,
-    k_eup_run_7_32, k_eup_run_8_32;
+    k_eup_run_7_32, k_eup_run_8_32, k_eup_run_9_32;
 
 #define IN 0ul
 #define OUT (128ul * 1024)
@@ -42,8 +42,8 @@ int main(void) {
       *(uint32_t *)spad(lane, IN + 4 * i) = bits;
     }
   kernel *const on_singles[] = {k_eup_run_1_32, k_eup_run_2_32, k_eup_run_3_32, k_eup_run_4_32, k_eup_run_5_32,
-                                k_eup_run_6_32, k_eup_run_0_32, k_eup_run_7_32, k_eup_run_8_32};
-  for (unsigned f = 0; f < 9; f++) run(on_singles[f], 4, singles);
+                                k_eup_run_6_32, k_eup_run_0_32, k_eup_run_7_32, k_eup_run_8_32, k_eup_run_9_32};
+  for (unsigned f = 0; f < 10; f++) run(on_singles[f], 4, singles);
   emit_lanes(IN, singles * 4);
 
   return 0;

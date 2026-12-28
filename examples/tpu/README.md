@@ -107,15 +107,17 @@ vector register but the pop. Work placed between them hides the latency.
  eup_input ──1 a cycle──► eup, tpu_sfu_latency_cycles stages ──► eup_output
 ```
 
-An instruction is accepted into `insns()` at its issue (2 deep, one a cycle).
+An instruction is accepted into `insns()` at its issue (2 x `tpu_sfu_issue_width` deep,
+that many a cycle; 1 here).
 `cycle` is one function: the EUP's finished register moves into `eup_output`
 (if it has room, else the pipeline holds), the front of `eup_input` enters
-the EUP, then the head instruction works (`issue_head()`):
+the EUP, then the head instruction works (`issue_head()`), and the ones behind it as
+each completes, up to `tpu_sfu_issue_width` a cycle and one push:
 
 - **`sfu_push`** (`sf.vc.vv 3`): at the head it computes `f(vs2)` of each
   register of its group (Spike) into `eup_input`, as many as fit a cycle, and
   completes with the last. `f` is named by the immediate at bits 11:7; the
-  nine are listed below. A field of 9 or more is a `fail`.
+  ten are listed below. A field of 10 or more is a `fail`.
 - **`sfu_pop`** (`sf.vc.v.x 3`): accepted at once; at the head it takes every
   visible register of `eup_output` it still needs, each cycle, writes it to
   `vd` and completes with the last. A pop with nothing left anywhere (input
@@ -132,10 +134,11 @@ the EUP, then the head instruction works (`issue_head()`):
 | 0 | `2^x` | 3 | `sin` | 6 | `atan` |
 | 1 | `erf` | 4 | `cos` | 7 | `log2` |
 | 2 | `tanh` | 5 | `log` | 8 | `1 / x` |
+| 9 | `1 / sqrt(x)` | | | | |
 
 `exp` is a push of `x * log2(e)` with field 0, as on the v6e (`vpow2`). On
 x86-64 the functions with a libmvec symbol (`_ZGVdN8v_*`) compute eight lanes
-a call and the tail of a row with libm; `1 / x` is a plain division; arm64
+a call and the tail of a row with libm; `1 / x` and `1 / sqrt(x)` are plain arithmetic; arm64
 stays scalar libm.
 
 A push issued at t is in `eup_input` at t + 1 (it commits then), enters the EUP
@@ -357,7 +360,7 @@ spends one slot of `issue` (`tpu_xlu_issue_width` a cycle;
   them in the input queue ([xlu.hpp](xlu.hpp)), then puts them in
   and completes. They enter the stages in groups of `gcd(vl, rate)`, one group
   a cycle, where the rate is `tpu_xlu_bytes_per_cycle / (vpu_num_lanes
-  * bits / 8)` elements, a move's tile through
+  * bits / 8)` elements, a fold's `tpu_xlu_fold_elements_per_cycle` of its width, a move's tile through
   `moves`, a fold's or an exchange's through `stages`
   ([xlu.hpp](xlu.hpp)).
 - The first pop after pushes starts, waits until the whole tile is in the
@@ -652,8 +655,8 @@ named in `refused.c`.
 
 ## Keys read from the machine description
 
-Each key and what it changes. Every key is required but `cp_trace` and the
-DMA's two: a machine description that leaves one out is refused at `configure`
+Each key and what it changes. Every key is required but `cp_trace`, the
+DMA's two and the XLUs' conflict cycles: a machine description that leaves one out is refused at `configure`
 ("is required", [examples/required.hpp](../required.hpp)). The sections above
 show most of them at work.
 
@@ -663,6 +666,8 @@ Sfu
 - `tpu_sfu_queue_registers`: registers the EUP's input queue and output
   queue each hold. A push of a larger group puts in what fits and waits at the
   head for the rest. At least 1.
+- `tpu_sfu_issue_width`: the instructions the unit starts a cycle, of which one push; at
+  least 1. The v6e takes a push and a pop in one cycle: 2.
 
 Misc and the DMA
 - `tpu_misc_issue_width`: Misc instructions a cycle, the width of `issue`
@@ -689,11 +694,18 @@ Xlu
   `vpu_num_lanes` values, so `bytes / (vpu_num_lanes * bits / 8)` elements
   enter a cycle, and the pops of a cycle take as many slots together. A group
   carries as many as divide `vl`.
+- `tpu_xlu_fold_elements_per_cycle`, a mapping of `f32` and `bf16`: the elements of a fold
+  that enter the stages a cycle; 1 to what `tpu_xlu_bytes_per_cycle` carries.
 - `tpu_xlu_issue_width`: XLU instructions accepted a cycle, and starts
   a cycle at the head; at least 1.
 - `tpu_xlu_units`: the XLUs the machine has. Required where XLUs
   are numbered (libtpuv6e.so), and 2 there; the single-XLU models (libtpu.so,
   libtpuv3.so) do not read it.
+- `tpu_xlu0_conflict_cycles`, `tpu_xlu1_conflict_cycles` (optional, read where XLUs are
+  numbered): each a mapping of twelve members `<before>_<after>` over the stage lines `fold`,
+  `move`, `exchange32` and `exchange16`: the cycles from the last elements that entered one line
+  to the first that enter another. A mapping states all its members. Without it, elements enter a line once the
+  others are empty.
 
 All
 - `cp_trace` (optional, 0 unless stated): not 0, a line at every issue and every commit.

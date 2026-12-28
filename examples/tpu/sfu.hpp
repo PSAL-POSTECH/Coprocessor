@@ -1,7 +1,7 @@
 // A TPU's special-function unit around one EUP: an input queue, a pipeline of tpu_sfu_latency_cycles
 // taking one register a cycle, an output queue. sfu_push computes f(vs2) at issue, a register at a
 // time, into the input queue, f named by its field (PUSHED); sfu_pop takes the results back in push
-// order once they are out. sfu_push is sf.vc.vv 3 (reads vs2, writes nothing; its 11:7 immediate
+// order once they are out. tpu_sfu_issue_width of them start a cycle, one push at most. sfu_push is sf.vc.vv 3 (reads vs2, writes nothing; its 11:7 immediate
 // names the function), sfu_pop sf.vc.v.x 3 (writes vd).
 #ifndef TPU_SFU_HPP
 #define TPU_SFU_HPP
@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <vector>
 
@@ -74,6 +75,13 @@ class Sfu : public cp::Unit {
     if (entries < 1 || entries > UINT32_MAX) {
       throw cp::ParamError(QUEUE_KEY, config.get(QUEUE_KEY), "is not a queue size");
     }
+    const uint64_t width = examples::required(config, WIDTH_KEY, "the instructions the unit starts a cycle");
+    if (width < 1 || width > UINT32_MAX) {
+      throw cp::ParamError(WIDTH_KEY, config.get(WIDTH_KEY), "is not an issue width: at least 1");
+    }
+    issue_.set_width(width);
+    instructions_.set_capacity(width);
+    insns().configure(2 * width, width);
     pipeline_.configure(latency, 1);
     input_.configure(entries);
     output_.configure(entries);
@@ -82,7 +90,7 @@ class Sfu : public cp::Unit {
   void reset() override { moved_ = 0; }
 
   // The EUP's finished register moves into the output queue, if it has room; the input queue's
-  // front enters; then the head instruction.
+  // front enters; then the instructions at the head, in their order.
   void cycle() override {
     if (pipeline_.length() && output_.push(std::move(pipeline_.front()))) {
       pipeline_.pop();
@@ -92,7 +100,11 @@ class Sfu : public cp::Unit {
         input_.pop();
       }
     }
-    if (insns().length() && issue_head(insns().front())) {
+    while (insns().length() && issue_.available() &&
+           (form(insns().front()) != SFU_PUSH.match || push_.available()) && issue_head(insns().front())) {
+      if (!issue_.utilize(1) || (form(insns().front()) == SFU_PUSH.match && !push_.utilize(1))) {
+        std::abort();
+      }
       insns().pop();
       instructions_.add(1);
       moved_ = 0;
@@ -210,6 +222,14 @@ class Sfu : public cp::Unit {
     }
   }
 
+  // 1 / sqrt(x), as the v6e's compiler folds vrsqrt.f32 but for subnormals, which are not flushed: a zero's is an
+  // infinity of its sign, a negative's a NaN.
+  static void rsqrt(const float *src, float *dst, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+      dst[i] = 1.0f / std::sqrt(src[i]);
+    }
+  }
+
   // F over n floats, a call a lane.
 #if defined(__x86_64__)
   template <float (*F)(float), __m256 (*V)(__m256)>
@@ -239,11 +259,14 @@ class Sfu : public cp::Unit {
   static inline const cp::Encoding *const ALL[] = {&SFU_PUSH, &SFU_POP};
   static inline void (*const PUSHED[])(const float *, float *, uint32_t) = {
       SFU_FLOATS(exp2f), SFU_FLOATS(erff), SFU_FLOATS(tanhf), SFU_FLOATS(sinf), SFU_FLOATS(cosf),
-      SFU_FLOATS(logf), SFU_FLOATS(atanf), SFU_FLOATS(log2f), reciprocal};
+      SFU_FLOATS(logf), SFU_FLOATS(atanf), SFU_FLOATS(log2f), reciprocal, rsqrt};
   static constexpr const char *LATENCY_KEY = "tpu_sfu_latency_cycles";
   static constexpr const char *QUEUE_KEY = "tpu_sfu_queue_registers";
+  static constexpr const char *WIDTH_KEY = "tpu_sfu_issue_width";
 
   cp::Counter instructions_{*this, "instructions", 1};
+  cp::Port issue_{*this, "issue", 1};
+  cp::Port push_{*this, "push", 1};
   cp::Queue<Register> input_{*this, "eup_input"};
   cp::Pipeline<Register> pipeline_{*this, "eup"};
   cp::Queue<Register> output_{*this, "eup_output"};

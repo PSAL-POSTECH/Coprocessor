@@ -15,7 +15,7 @@
     mv      a0, t0
     ret
 .endm
-.irp field, 0, 1, 2, 3, 4, 5, 6, 7, 8
+.irp field, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
     eup_run k_eup_run_\field\()_32, \field
 .endr
 
@@ -32,7 +32,7 @@
     eup_push_wide k_eup_push_16, 16, m4
     eup_push_wide k_eup_push_64, 64
 
-# The EUP: a push of f(x) of the source, f the field (0 2^x, 1 erf, 2 tanh, 3 sin, 4 cos, 5 log, 6 atan, 7 log2, 8 rcp), and a pop
+# The EUP: a push of f(x) of the source, f the field (0 2^x, 1 erf, 2 tanh, 3 sin, 4 cos, 5 log, 6 atan, 7 log2, 8 rcp, 9 rsqrt), and a pop
 # of the oldest pushed group into the destination.
 .macro eup_push name, field
     .globl \name
@@ -43,7 +43,7 @@
     mv      a0, t0
     ret
 .endm
-.irp field, 1, 2, 3, 4, 5, 6, 7, 8, 9
+.irp field, 1, 2, 3, 4, 5, 6, 7, 8, 10
     eup_push k_eup_push_\field\()_32, \field
 .endr
     .globl k_vlmax_32

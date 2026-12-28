@@ -13,7 +13,7 @@ semantics are in `docs/design/ENGINE.md` (§2 timing, §3 per-cycle order and vi
               │ push / push_reduce (vl elements, once input_ has room for all)      │ xlu_pop
               ▼                                                                     │
         input_  Queue<Element>  (tpu_xlu_input_entries)                             │
-              │ the head's group of gcd(vl, rate) elements, one group a cycle (rate: tpu_xlu_bytes_per_cycle)
+              │ the head's group of gcd(vl, rate) elements, one group a cycle (rate: tpu_xlu_bytes_per_cycle; a fold's tpu_xlu_fold_elements_per_cycle)
               ▼                                                                     │
         stages_ Pipeline<Group> (tpu_xlu_fold_latency_cycles, 1)   a fold's / exchange's tile
         moves_  Pipeline<Group> (tpu_xlu_move_latency_cycles, 1)   a move's tile (the tile's first push decides)
@@ -40,7 +40,8 @@ Order inside `cycle()` (`xlu.hpp`):
 4. the head of `insns()` is stepped, and each completed one leaves, until the head waits or `issue_` is used up;
 5. `elements_in_flight_.add(staged_)`.
 
-Neither pipeline stalls: a finished group is taken in the cycle it is visible and `buffer_` and `output_` are sized to
+A finished group is taken in the cycle it is visible, unless one that entered before it is still in another line; `buffer_` keeps
+the order of the pushes. `buffer_` and `output_` are sized to
 the most one result holds, 65535 (`MAX_SLOTS`, `xlu.hpp`).
 
 ## 2. Each instruction's path
@@ -133,7 +134,7 @@ moves any more: ...`, exit 1 (`src/cp.cc`).
 
 ### Keys (`xlu.hpp`)
 
-Every key is required: a machine description that leaves one out is refused at `configure` ("is required"), through
+Every key but the conflict cycles is required: a machine description that leaves one out is refused at `configure` ("is required"), through
 `examples::required` (`examples/required.hpp`). `tpu_xlu_units` is read only on a numbered unit.
 
 | key | accepted | meaning |
@@ -146,6 +147,8 @@ Every key is required: a machine description that leaves one out is refused at `
 | `tpu_xlu_output_entries` | `vpu_num_lanes` to 65535 | `output_` capacity, in slots |
 | `vpu_num_lanes` | 1 to 65535 | result slots of an exchange |
 | `tpu_xlu_bytes_per_cycle` | at least `vpu_num_lanes x 4`, one 32-bit element | rate = `bytes / (vpu_num_lanes * bits / 8)` elements a cycle, into the stages and out to the pops; group size is `gcd(vl, rate)` |
+| `tpu_xlu_fold_elements_per_cycle` (`.f32`, `.bf16`) | 1 to that rate | elements of a fold into the stages a cycle; a fold's group is `gcd(vl, it)` |
+| `tpu_xlu0_conflict_cycles`, `tpu_xlu1_conflict_cycles` (`.<before>_<after>` over `fold`, `move`, `exchange32`, `exchange16`) | optional, all twelve or none; numbered units only | cycles from the last group into one line to the first into another; unstated, a line takes elements once the others are empty |
 | `tpu_xlu_issue_width` | at least 1 | width of `issue_`, and `insns()` is 2W deep taking W a cycle |
 | `tpu_xlu_units` | 2 | numbered units only (libtpuv6e.so), unread on the single-XLU models: a `ParamError` at `configure` unless it is the model's `Xlu::UNITS`, 2 |
 

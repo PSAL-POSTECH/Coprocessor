@@ -41,6 +41,8 @@ its range is a `ParamError`:
 | `tpu_mxu_registers` | 1 or 2; 1 makes the array lanes x lanes |
 | `tpu_mxu_issue_slots` | at least 1 |
 | `tpu_mxu_macs_per_pe` (`.bf16`, `.int8`, `.fp8`) | a mapping, `{bf16: 1, int8: 2, fp8: 1}`; its members are optional; multiply-accumulates a processing element does a cycle on that operand format, with `tpu_mxu_registers` times it 1 to 4 rows a cycle; a format not in the mapping is refused (`%s: tpu_mxu_macs_per_pe has no <format>, ...`) |
+| `tpu_mxu_push_cycles`, `tpu_mxu_xpose_push_cycles` (`.bf16`, `.int8`, `.fp8`, `.f32`) | 0 to 65535, required for the formats the machine takes; cycles each vector register of a `vmatpush` (transposed) of that format holds back the next of its array; a latching `vmatmul` may start a cycle before that; 0 is no wait |
+| `tpu_mxu_pop_cycles` (`.f32`, `.int32`) | 0 to 65535; cycles each vector register of a `vpop` that writes that holds back the next of its array; 0 is no wait |
 | `tpu_mxu_delay_cycles` | line length, at least 1; a systolic array's is `2 x registers x lanes - 1` |
 
 ### Instructions

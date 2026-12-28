@@ -1,5 +1,6 @@
 // A TPU's cross-lane unit, a black box: a push's elements wait in its input queue, then pass the
-// stages (tpu_xlu_bytes_per_cycle bytes a cycle) into its buffer.
+// stages (tpu_xlu_bytes_per_cycle bytes a cycle, a fold's tpu_xlu_fold_elements_per_cycle elements of its width)
+// into its buffer.
 // A tile closes at a push that says it is the last (rd[4]), or at the first pop after pushes; a
 // closed tile's result is made (moved, exchanged or folded) once all its elements are in the buffer
 // and the output queue has room for it, and leaves the output line into the output queue, where
@@ -11,7 +12,9 @@
 // takes only the pushes whose rd[3:0] is u, the pops whose rs2 is u, the xlu_push_reduce whose
 // field's [3] is u (units 0 and 1; its rd is a register, so the field's [4] closes its tile, as the
 // v6e folds on xlu0 and xlu1), and unit 0 alone xlu_set_pattern, whose form has no field for it;
-// constructed with none, it takes every push and pop, as before units were numbered. Numbered
+// constructed with none, it takes every push and pop, as before units were numbered. A numbered unit
+// starts elements down another stage line the cycles its tpu_xlu<u>_conflict_cycles states for the two
+// lines after the last ones entered; unstated, and on the only unit, once the other lines are empty. Numbered
 // ones are the model's two XLUs, and refuse at configure a machine whose tpu_xlu_units is not 2.
 // The pattern entries are counted on both hosts, so the fault (exit INVALID_XLU_PATTERN) comes on
 // gem5 too, where the pop waited for good before. Every latency, queue and rate is the machine
@@ -88,8 +91,10 @@ class Xlu : public cp::Unit {
     Elements lanes;
   };
 
+  // The elements that enter a line together; seq: the groups entered before it.
   struct Group {
     uint32_t              count;
+    uint64_t              seq;
     std::vector<Elements> elements;
   };
 
@@ -244,6 +249,9 @@ class Xlu : public cp::Unit {
     pipeline_.configure(1, 1);
     lanes_ = lanes;
     bytes_ = bytes;
+    fold_rate_[0] = fold_rate(config, FOLD_F32_KEY, 32);
+    fold_rate_[1] = fold_rate(config, FOLD_BF16_KEY, 16);
+    configure_conflicts(config);
     bytes_in_.set_capacity(bytes);
   }
 
@@ -260,6 +268,10 @@ class Xlu : public cp::Unit {
     seq_           = 0;
     line_slots_    = 0;
     keep_          = false;
+    entered_       = 0;
+    left_lines_    = 0;
+    last_line_     = LINES;
+    last_entry_    = 0;
   }
 
   // The output line's result into the output queue (less what a push forgot of it), finished
@@ -283,30 +295,33 @@ class Xlu : public cp::Unit {
     }
 
     cp::Pipeline<Group> *lines[LINES] = {&stages_, &moves_, &exchanges_, &exchanges16_};
-    for (cp::Pipeline<Group> *line : lines) {
-      if (!line->length()) {
-        continue;
-      }
-      Group g = line->pop();
-      staged_ -= g.count;
-      for (uint32_t k = 0; k < g.count; k++) {
-        if (!buffer_.push(k < g.elements.size() ? std::move(g.elements[k]) : Elements{})) {
-          std::abort();
+    // The buffer keeps the elements in the order they were pushed: a finished group behind one still in
+    // another line stops its own.
+    for (bool out = true; out;) {
+      out = false;
+      for (cp::Pipeline<Group> *line : lines) {
+        if (!line->length() || line->front().seq != left_lines_) {
+          continue;
+        }
+        Group g = line->pop();
+        out = true;
+        left_lines_++;
+        staged_ -= g.count;
+        for (uint32_t k = 0; k < g.count; k++) {
+          if (!buffer_.push(k < g.elements.size() ? std::move(g.elements[k]) : Elements{})) {
+            std::abort();
+          }
         }
       }
     }
 
-    // The buffer keeps the elements in the order they were pushed: one line takes elements while
-    // another holds any.
     if (input_.length()) {
       const Element &head = input_.front();
       cp::Pipeline<Group> &line = *lines[head.line];
-      bool others = false;
-      for (uint32_t k = 0; k < LINES; k++) {
-        others = others || (k != head.line && !lines[k]->idle());
-      }
-      if (!others && line.available()) {
-        Group g{head.group, {}};
+      if (clear_for(head.line, lines) && line.available()) {
+        Group g{head.group, entered_++, {}};
+        last_line_ = head.line;
+        last_entry_ = now();
         bytes_in_.add(g.count * element_bytes(head.bits));
         for (uint32_t k = 0; k < g.count; k++) {
           g.elements.push_back(input_.pop().lanes);
@@ -372,6 +387,58 @@ class Xlu : public cp::Unit {
 
   // Elements a cycle of `bits`-bit elements: through the stages, and out to the pops.
   uint64_t rate(uint32_t bits) const { return bytes_ / element_bytes(bits); }
+
+  // Elements a cycle of a fold of `bits`-bit values into the stages.
+  uint64_t fold_rate(const cp::Params &config, const char *key, uint32_t bits) const {
+    const uint64_t value = examples::required(config, key, "the elements of a fold that enter the stages a cycle");
+    if (value < 1 || value > rate(bits)) {
+      throw cp::ParamError(key, config.get(key),
+                           "is not between 1 and the elements tpu_xlu_bytes_per_cycle carries a cycle");
+    }
+    return value;
+  }
+
+  // conflict_: a machine that states one pair of lines of the unit states them all.
+  void configure_conflicts(const cp::Params &config) {
+    conflicts_ = false;
+    if (unit_ < 0) {
+      return;
+    }
+    const auto key = [this](uint32_t from, uint32_t to) {
+      return "tpu_xlu" + std::to_string(unit_) + "_conflict_cycles." + LINE_NAMES[from] + "_" + LINE_NAMES[to];
+    };
+    for (uint32_t pair = 0; pair < LINES * LINES; pair++) {
+      const uint32_t from = pair / LINES, to = pair % LINES;
+      conflicts_ = conflicts_ || (from != to && config.get(key(from, to).c_str()));
+    }
+    for (uint32_t pair = 0; conflicts_ && pair < LINES * LINES; pair++) {
+      const uint32_t from = pair / LINES, to = pair % LINES;
+      conflict_[from][to] =
+          from == to ? 0
+                     : examples::required(config, key(from, to).c_str(),
+                                          "the cycles from the last elements into one line to the first into another");
+    }
+  }
+
+  // Whether elements may enter `line` now, as far as the others go.
+  bool clear_for(Line line, cp::Pipeline<Group> *const (&lines)[LINES]) {
+    if (last_line_ == line || last_line_ == LINES) {
+      return true;
+    }
+    if (conflicts_) {
+      if (now() - last_entry_ >= conflict_[last_line_][line]) {
+        return true;
+      }
+      moved();
+      return false;
+    }
+    for (uint32_t k = 0; k < LINES; k++) {
+      if (k != line && !lines[k]->idle()) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   // One step of the head; true when it leaves: completed, or faulted for a field the unit has no
   // form of. A started pop needs no issue slot; everything else starts and ends now.
@@ -506,7 +573,8 @@ class Xlu : public cp::Unit {
       }
     }
 
-    const uint32_t group = static_cast<uint32_t>(std::gcd<uint64_t>(in.vl, rate(in.sew_bits)));
+    const uint32_t group = static_cast<uint32_t>(std::gcd<uint64_t>(
+        in.vl, fold ? fold_rate_[in.sew_bits == 16 ? 1 : 0] : rate(in.sew_bits)));
     const Line line =
         box_.moves ? MOVES : fold ? FOLDS : in.sew_bits == 16 ? EXCHANGES_16 : EXCHANGES;
     std::vector<Elements> columns;
@@ -852,6 +920,11 @@ class Xlu : public cp::Unit {
   static constexpr const char *ISSUE_KEY = "tpu_xlu_issue_width";
   // Bytes a cycle into the stages and out to the pops (an element is vpu_num_lanes values).
   static constexpr const char *BYTES_KEY = "tpu_xlu_bytes_per_cycle";
+  // Elements of a fold into the stages a cycle, by their width.
+  static constexpr const char *FOLD_F32_KEY  = "tpu_xlu_fold_elements_per_cycle.f32";
+  static constexpr const char *FOLD_BF16_KEY = "tpu_xlu_fold_elements_per_cycle.bf16";
+  // The lines as tpu_xlu<u>_conflict_cycles' members name them, <the line before>_<the line after>.
+  static constexpr const char *LINE_NAMES[LINES] = {"fold", "move", "exchange32", "exchange16"};
   // XLUs the machine has: required, and 2, where units are numbered; unread otherwise.
   static constexpr const char *COUNT_KEY = "tpu_xlu_units";
   static constexpr const char *LANES_KEY = "vpu_num_lanes";
@@ -879,6 +952,13 @@ class Xlu : public cp::Unit {
   uint64_t lanes_         = 128;
   int      unit_          = -1;
   uint64_t bytes_         = 0;
+  uint64_t fold_rate_[2]  = {1, 1};
+  bool     conflicts_     = false;
+  uint64_t conflict_[LINES][LINES] = {};
+  uint64_t entered_       = 0;  // groups into the lines, and out of them
+  uint64_t left_lines_    = 0;
+  Line     last_line_     = LINES;  // the last group's line, and the cycle it entered
+  Cycle    last_entry_    = 0;
   uint64_t out_bytes_     = 0;  // bytes the pops took this cycle
   uint64_t skip_          = 0;
   uint64_t seq_           = 0;

@@ -2,6 +2,7 @@ vpu_num_lanes: 128
 vpu_vector_length_bits: 256
 tpu_sfu_latency_cycles: 10
 tpu_sfu_queue_registers: 16
+tpu_sfu_issue_width: 2
 tpu_misc_issue_width: 2
 tpu_misc_latency_cycles: 2
 tpu_xlu_fold_latency_cycles: 10
@@ -13,11 +14,16 @@ tpu_xlu_output_entries: 65535
 tpu_xlu_issue_width: 1
 tpu_xlu_units: 2
 tpu_xlu_bytes_per_cycle: 512
+tpu_xlu_fold_elements_per_cycle: {f32: 1, bf16: 2}
 tpu_mxu_queue_entries: 256
 tpu_mxu_units: 1
 tpu_mxu_registers: 2
 tpu_mxu_issue_slots: 2
 tpu_mxu_macs_per_pe: {bf16: 1, int8: 2, fp8: 1}
+# The cycles libtpu schedules a v6e's vmatpush and vpop after the one before on their MXU (compiler values, not measured).
+tpu_mxu_push_cycles: {bf16: 4, int8: 4, fp8: 4}
+tpu_mxu_xpose_push_cycles: {bf16: 8, int8: 8, fp8: 8}
+tpu_mxu_pop_cycles: {f32: 2, int32: 1}
 tpu_mxu_delay_cycles: 511
 # TOGSim's v6e core_freq_mhz.
 core_freq_mhz: 1751

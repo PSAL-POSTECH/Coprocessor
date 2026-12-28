@@ -105,7 +105,7 @@ The unit classes and their instructions are described once, in
 [examples/tpu/README.md](../tpu/README.md). The DMA's instructions are
 `Misc`'s, as in the tpu model.
 
-Its `tpu::Sfu` is the EUP alone: `sfu_push` and `sfu_pop`, with the nine
+Its `tpu::Sfu` is the EUP alone: `sfu_push` and `sfu_pop`, with the ten
 functions of the tpu example. It has no special-function instruction that
 writes a vector register (`verf`, `vtanh`, `vsin`, `vcos`, `vlog`, `vatan`,
 `vexp` are gone): they are illegal instructions here, and a transcendental is a
@@ -321,6 +321,9 @@ tpu_mxu_units: 1
 tpu_mxu_registers: 1
 tpu_mxu_issue_slots: 1
 tpu_mxu_macs_per_pe: {bf16: 1, int8: 1}
+tpu_mxu_push_cycles: {bf16: 0, int8: 0}
+tpu_mxu_xpose_push_cycles: {bf16: 0, int8: 0}
+tpu_mxu_pop_cycles: {f32: 0, int32: 0}
 tpu_mxu_delay_cycles: 7
 ```
 
@@ -509,6 +512,8 @@ values differ from the v6e's:
 
 - the shape ([The model's source](#the-models-source)): `tpu_mxu_registers: 1`,
   `tpu_mxu_issue_slots: 1`, `tpu_mxu_macs_per_pe: {bf16: 1, int8: 1}`, no fp8;
+- a `vmatpush` and a `vpop` a cycle on the array, whatever registers they span: `tpu_mxu_push_cycles`,
+  `tpu_mxu_xpose_push_cycles` and `tpu_mxu_pop_cycles` 0;
 - `tpu_mxu_delay_cycles`, a systolic array's `2 x vpu_num_lanes - 1`: 255 at
   128 lanes, 7 at 4 ([Lanes set the delay](#lanes-set-the-delay)).
 - `tpu_xlu_units` is not read: the model has one XLU.
