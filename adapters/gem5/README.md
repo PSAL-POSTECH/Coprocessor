@@ -149,12 +149,14 @@ configuration the instruction was decoded under (`vcixInsn`,
 ## 2. Loading the model
 
 A config adds a `MinorCoprocessorFU` to the MinorCPU's functional unit pool
-(`src/cpu/minor/BaseMinorCPU.py:308-312`). Nothing else about the machine
-changes. Its parameters (`BaseMinorCPU.py:138-161`):
+(`src/cpu/minor/BaseMinorCPU.py:323-327`). Nothing else about the machine
+changes. Its parameters (`BaseMinorCPU.py:138-176`):
 
 - `coprocessorModel`: the model `.so`.
 - `coprocessorConfigKeys`, `coprocessorConfigValues`: the machine description, as two lists.
 - `coprocessorMaxInFlight` (8192): see [Issue](#3-issue).
+- `coprocessorSlotInsns`, `coprocessorSlotsPerRegister` (both empty),
+  `coprocessorSlotOpClass` (`SimdFloatCvt`): see [Issue](#3-issue).
 - `vcixReadyWarnCycles` (1000000, 0 for never): see
   [Result not known at issue](#6-result-not-known-at-issue).
 
@@ -196,7 +198,7 @@ its configuration twice, and each unit sees one of the two commits:
 both counts.
 
 **What is refused, and how it reads.** gem5 loads each library path once
-(`CoprocessorModel::load`, `src/cpu/minor/coprocessor_model.cc:119-148`) and stops
+(`CoprocessorModel::load`, `src/cpu/minor/coprocessor_model.cc:120-151`) and stops
 with `fatal` when:
 
 - a unit takes `Coprocessor` instructions but names no `coprocessorModel`
@@ -206,14 +208,15 @@ with `fatal` when:
   `commit` NULL (`tick`, `ready`, `reset` and `num_stats` may be NULL);
 - the descriptor has `num_stats` but leaves `stat` or `read_stats` NULL;
 - the model refuses the machine description. The message names the model and
-  its reason.
+  its reason;
+- `coprocessorSlotInsns` names an instruction the model does not have.
 
 Two of them, from runs of `tests/contract/unowned.S` (a refused description
 reads as in [the root README](../../README.md#the-machine-description)):
 
 ```
-src/cpu/minor/coprocessor_model.cc:137: fatal: fatal condition !descriptor occurred: .../libnull_descriptor.so: cp_get_descriptor() returned no descriptor
-src/cpu/minor/coprocessor_model.cc:138: fatal: fatal condition model->abi_version != CP_ABI_VERSION occurred: .../libother_abi.so has ABI 15, gem5 has 14
+src/cpu/minor/coprocessor_model.cc:139: fatal: fatal condition !descriptor occurred: .../libnull_descriptor.so: cp_get_descriptor() returned no descriptor
+src/cpu/minor/coprocessor_model.cc:140: fatal: fatal condition descriptor->abi_version != CP_ABI_VERSION occurred: .../libother_abi.so has ABI 15, gem5 has 14
 ```
 
 A description whose top level is not a mapping stops in the config script:
@@ -227,7 +230,7 @@ and the not-a-mapping cases ("machine description", "model descriptor and
 instances"). The other-ABI line is from the run below.
 
 **Symbols.** gem5 opens a model with `dlopen(RTLD_NOW | RTLD_LOCAL)`
-(`coprocessor_model.cc:129`), not `RTLD_DEEPBIND`. gem5 exports its own
+(`coprocessor_model.cc:131`), not `RTLD_DEEPBIND`. gem5 exports its own
 symbols, so a model's *visible* definition of a name gem5 also defines loses to
 gem5's. Build models hidden:
 [Build with hidden visibility](../../README.md#build-with-hidden-visibility).
@@ -268,7 +271,9 @@ flowchart TD
     C -- no --> D{U's model owns it?}
     D -- yes --> E{can_accept?}
     E -- no --> W3["try the next unit, then again next cycle"]
-    E -- yes --> F["id = next id, issue returns latency"]
+    E -- yes --> S{it has its slots of<br/>the CPU's units?}
+    S -- no --> W4["takes those free, the rest in the next cycles"]
+    S -- yes --> F["id = next id, issue returns latency"]
     D -- no --> G["latency 0, the model is not told"]
     F --> H[into the in-order queue until now + latency]
     G --> H
@@ -281,6 +286,18 @@ flowchart TD
   do. So the model alone decides how many of its instructions overlap.
 - An instruction no model owns goes through untold, with latency 0. It becomes
   an illegal instruction at commit ([Commit](#4-commit)).
+
+**`coprocessorSlotInsns`.** The instructions, by the names in the model's
+encodings, that take slots of the CPU's own functional units besides their
+unit: each its entry of `coprocessorSlotsPerRegister` for every register its
+`vl` writes, or, if it writes none, for every register of its group. The units
+that run `coprocessorSlotOpClass` give them, one a cycle each, as they do to the
+micro-ops of a vector instruction: those free this cycle, the rest in the next
+ones, and nothing behind it is issued before it has them all. A cycle in which a
+unit gave a slot counts as one in which it was occupied. The model knows nothing
+of it. `examples/tpu/gem5/machine.py` names the instructions of the tpu models;
+`tests/tpuv6e/slots.S` counts their slots, `tests/contract/widens.S` those of an
+instruction that widens, which writes two registers for each of its group.
 
 **`coprocessorMaxInFlight`.** A unit with that many instructions in the in-order
 queue gets no more, and its model is not asked. The queue is sized to hold that
@@ -458,7 +475,8 @@ dump 5    0  0  0    to the end of the run
 dump lists each counter and nothing else of the model but the commits.
 
 **FUs that are not models.** Any `MinorFU` takes a `unit` name
-(`BaseMinorCPU.py:141-145`). The cycles in which any FU of the unit is occupied
+(`BaseMinorCPU.py:141-145`). The cycles in which any FU of the unit is occupied,
+or gives its slot to a model's instruction ([Issue](#3-issue)),
 print as `system.cpu.units.<unit>.{admitted,capacity,cycles,utilized_cycles}`;
 these are gem5's own and not a model's counters. An FU that names both a `unit` and a
 `coprocessorModel` is fatal: a VCIX unit is counted by its model

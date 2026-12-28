@@ -859,7 +859,8 @@ tpu.simulate(tpu.machine(tpu.arguments(), tpu.vliw_pool, tpu.multiport_scratchpa
 
 Every value is the machine description's ([`examples/tpu/README.md`](../tpu/README.md),
 "The machine's keys"). [`machine.yml`](machine.yml) is the v6e machine of 128
-lanes: `vpu_valu_slots: 4`, `vpu_spad_load_ports: 3`, `vpu_spad_store_ports: 2`,
+lanes: `vpu_valu_slots: 4`, `tpu_misc_valu_slots: 1`, `tpu_sfu_push_valu_slots: 1`,
+`vpu_spad_load_ports: 3`, `vpu_spad_store_ports: 2`,
 `vpu_spad_access_ports: 4`, `vpu_spad_latency_cycles: 1`, `core_freq_mhz: 1751`
 (TOGSim's v6e clock; a cycle of 571 ticks), and the rest the tpu machine's (2
 LSQ requests, issue of 12 a cycle, every `opLat` 1).
@@ -976,6 +977,31 @@ The numbers are from the first statistics dump: `gem5_window <m5out> 1
 system.cpu.numCycles` and `gem5_window <m5out> 1 system.cpu.units.Vpu.admitted`
 (`scripts/sim.sh`).
 </details>
+
+### The VALU slots of a conversion and a push
+
+`tpu::Misc` converts between f32 and bf16 and `tpu::Sfu` takes a push, but on a
+v6e both also take slots of the vector ALU: a conversion one for each register
+it writes (a `pack` of two registers into one takes one), a push into the EUP
+one for each register pushed, a pop none. Four vector additions and one of them
+take 1.25 cycles, the four alone 1.00 (tpu-perf-archive
+runs/v6e/hw/vector_slots/2026-12-28_pallas; `unpack_b11`, the same instruction
+with another field, was not among them). The machine states it as
+`tpu_misc_valu_slots: 1` and `tpu_sfu_push_valu_slots: 1`, and gem5 takes the
+slots before it issues the instruction
+([gem5 adapter, Issue](../../adapters/gem5/README.md#3-issue)).
+
+`tests/tpuv6e/slots.S` on this machine, "busy" as above, a cycle longer where a
+vector operation is the last, whose VALU is 2 deep:
+
+```
+ 16 packs of 4 registers                        busy 16 cycles   a slot a register
+ 16 packs of 24 words, 3 registers written      busy 12          a pack's slots may lie in two cycles
+ 4 turns of an sfu_push of 24 words in a
+   group of 4 and a vfadd of 24 words           busy  8          4 slots, the group's, and 3
+ 16 turns of 4 vfadds and a pack, an unpack_lo
+   or an sfu_push of one register               busy 21          1.25 cycles a turn; valu.S's 64 ops alone 17
+```
 
 ### Two LSQ requests and two more integer units
 

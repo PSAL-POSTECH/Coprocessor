@@ -37,7 +37,7 @@ commits() {
 # unit_stat <run> <group> <counter>: the value of cp.<group>.<counter> in the run's one dump
 unit_stat() { awk -v want=".cp.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
 
-for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu wma xlu_units ../tpu/loads; do
+for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu wma slots xlu_units ../tpu/loads; do
   rv_program "$HERE/$program.S" "$BUILD/tpuv6e-${program##*/}" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 
@@ -218,7 +218,7 @@ on_machine() {
 config() { gem5_config "$BUILD/m5out-tpuv6e-machine-$1" "${@:2}"; }
 window() { gem5_window "$BUILD/m5out-tpuv6e-machine-$1" "${@:2}"; }
 
-for program in scratchpad valu wma loads; do on_machine $program; done
+for program in scratchpad valu wma slots loads; do on_machine $program; done
 report "exit ${rc[machine-scratchpad]}, ports $(config scratchpad system.spad load_ports) $(config scratchpad system.spad store_ports) $(config scratchpad system.spad access_ports), latency $(config scratchpad system.spad latency); requests $(config scratchpad system.cpu executeLSQRequestsQueueSize); integer units $(grep -c '^opClass=IntAlu$' "$BUILD/m5out-tpuv6e-machine-scratchpad/config.ini"), VALUs $(grep -c '^unit=Vpu$' "$BUILD/m5out-tpuv6e-machine-scratchpad/config.ini")" \
   "exit 0, ports 3 2 4, latency 1; requests 2; integer units 6, VALUs 4" \
   "the v6e machine: a scratchpad of 3 load, 2 store and 4 access ports a cycle, two LSQ requests, six integer units and four VALUs"
@@ -232,6 +232,22 @@ report "busy $(window valu 1 system.cpu.units.Vpu.admitted) of $(window valu 1 s
   "valu.S's 64 independent vfadds and vfmuls keep the VALUs busy 17 cycles: 4 a cycle into units 2 deep, whatever the mix"
 report "busy $(window wma 1 system.cpu.units.Vpu.admitted) of $(window wma 1 system.cpu.numCycles) cycles" "busy 17 of 35 cycles" \
   "wma.S's 16 vfwmaccbf16 keep the VALUs busy 17 cycles, as valu.S's 64 ops do: a slot for each register of f32 sums, two for a register of bf16 factors"
+# slots <window> ...: the cycles the VALUs are busy in each of slots.S's windows
+slots() { for n; do window slots "$n" system.cpu.units.Vpu.admitted; done | paste -sd' '; }
+report "exit ${rc[machine-slots]}, busy $(slots 1 2) cycles" "exit 0, busy 16 20 cycles" \
+  "slots.S: a conversion takes a VALU slot for each register it writes and an sfu_push for each it pushes: sixteen packs of four registers, then four turns of a pack, an unpack_lo, an unpack_hi, an unpack_b11 and an sfu_push of four, whose sfu_pops take none"
+report "busy $(slots 3 4) cycles" "busy 12 8 cycles" \
+  "slots.S: 24 words in groups of four registers: a pack writes three and may take its slots in two cycles (sixteen in 12), an sfu_push pushes the whole group (four with a vfadd of three registers each in 7, and one more as the VALUs are 2 deep)"
+report "busy $(slots 5 6) cycles" "busy 1 10 cycles" \
+  "slots.S: a pack squashed with part of its slots leaves none to the next: the packs behind a jump run a cycle, and eleven of three registers at its target 9 cycles more"
+report "busy $(slots 7 8 9) cycles" "busy 21 21 21 cycles" \
+  "slots.S: sixteen turns of four vfadds and one pack, unpack_lo or sfu_push of one register take 5 cycles to the vfadds' 4, as on a v6e, and one more as the VALUs are 2 deep"
+timeout 300 "$GEM5" -d "$BUILD/m5out-tpuv6e-machine-other" "$MACHINE" -c "$BUILD/tpuv6e-valu" --model "$BUILD/libprint_args.so" \
+  --machine-config "$BUILD/tpuv6e-128.yml" > "$BUILD/tpuv6e-machine-other.gem5.log" 2>&1
+rc[machine-other]=$?
+why=$(grep -Fc "coprocessorSlotInsns names pack, which is no instruction of print_args" "$BUILD/tpuv6e-machine-other.gem5.log")
+report "exit ${rc[machine-other]}, reason given $why" "exit 1, reason given 1" \
+  "gem5 stops on a model without an instruction the machine gives VALU slots"
 
 for sim in spike qemu; do
   echo "-- what it computes, on $sim"

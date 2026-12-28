@@ -215,6 +215,8 @@ one slot of the `issue` port, writes its values (Spike) and completes
 ([misc.hpp](misc.hpp)). So each is done one cycle after its
 issue where `tpu_misc_latency_cycles` is 1, as here, and that many cycles
 after it on gem5 where it is more (2 on the v6e, its vector arithmetic's latency).
+What a conversion costs the CPU's vector ALU besides is a key of the
+[gem5 machine](#the-machines-keys), `tpu_misc_valu_slots`.
 
 `tests/tpu/one_cycle.S` runs an `sfu_push`, its `sfu_pop`, then the
 eight Misc instructions. On gem5 (`examples/gem5_se.py`, `build/tpu-trace.yml`)
@@ -891,6 +893,9 @@ vpu_scalar_units                   scalar groups of the pool
 vpu_extra_int_units                IntAlu units last in the pool
 vpu_scalar_<fp|int|int_mul|int_div|pred|mem|misc>_latency_cycles   opLat of each scalar unit
 vpu_vector_<config|load_store>_latency_cycles                      opLat of the vector Config and LdStore units
+tpu_misc_valu_slots                slots of the vector ALU that a pack, unpack_lo, unpack_hi or unpack_b11 takes for each
+                                   register it writes (coprocessorSlotsPerRegister)
+tpu_sfu_push_valu_slots            those an sfu_push takes for each register it pushes
 split_pool:
 vpu_vector_alus                    ALUs of Adder, Multiplier, Divider, Reduce, half in each vector group
 vpu_vector_<add|mul|div|reduce|misc>_latency_cycles                opLat of those units and of Misc
@@ -919,8 +924,8 @@ This machine's (`examples/tpu/machine.yml`): 128 lanes, VLEN 256; 1000 and 8000 
 latencies 0, 16 MSHRs of 20 targets; fetch 8 lines, delay 0, buffers 8; decode
 8 wide, buffer 8; execute buffer 128, 12 wide, issue and commit 12; memory
 issue and commit 8, 8 accesses, 2 requests, store buffer 8 and 8 a cycle, 8
-transfers; 2 scalar groups, 2 more IntAlu, 4 ALUs; every opLat 1; 2 banks of
-64 bytes, 64 GB/s, 1 ns.
+transfers; 2 scalar groups, 2 more IntAlu, 4 ALUs; every opLat 1; no VALU
+slots for conversions and pushes; 2 banks of 64 bytes, 64 GB/s, 1 ns.
 
 ### The functional unit pool
 
