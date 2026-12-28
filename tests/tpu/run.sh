@@ -78,51 +78,51 @@ on_gem5 xlu-move xlu_pattern "$BUILD/tpu-xlu_move.yml"
 on_gem5 xlu-move-exchange xlu "$BUILD/tpu-xlu_move.yml"
 folded=$(said xlu-fold "issue xlu_push_reduce: the first, input queue 0, output queue 0" \
   "issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0")
-report "exit ${rc[xlu-fold]}, lines $folded, commits $(times xlu-fold "commit xlu_pop: 9 cycles after its issue")" \
+report "exit ${rc[xlu-fold]}, lines $folded, commits $(times xlu-fold "commit xlu_pop: 8 cycles after its issue")" \
   "exit 0, lines 2, commits 1" \
-  "a fold push of 2 (xlu_push_reduce) is timed as xlu_push: its pop is issued the cycle after, with both elements in the input queue; they enter the 3 stages one a cycle from the next, the pop takes the two slots one a cycle, and commits in 9"
+  "a fold push of 2 (xlu_push_reduce) is timed as xlu_push: its pop is issued the cycle after, with both elements in the input queue; they enter the 3 stages one a cycle from the next, the pop takes the two slots in one, and commits in 8"
 closed=$(said xlu-folds "issue xlu_push_reduce: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0" \
   "issue xlu_pop: 1 cycles after the last issue, 1 in flight, input queue 2, output queue 0")
-report "exit ${rc[xlu-folds]}, lines $closed, commits $(times xlu-folds "commit xlu_pop: 8 cycles after its issue") and $(times xlu-folds "commit xlu_pop: 9 cycles after its issue")" \
+report "exit ${rc[xlu-folds]}, lines $closed, commits $(times xlu-folds "commit xlu_pop: 7 cycles after its issue") and $(times xlu-folds "commit xlu_pop: 8 cycles after its issue")" \
   "exit 0, lines 2, commits 1 and 1" \
-  "two fold pushes of 2 that each close their tile (field [4]) go back to back: the second's elements enter the stages behind the first's, not after its pop; the first pop commits in the cycle xlu_fold.S's lone one does (8 after its issue, a cycle later), the second 2 cycles after it (9 after its own)"
+  "two fold pushes of 2 that each close their tile (field [4]) go back to back: the second's elements enter the stages behind the first's, not after its pop; the first pop commits in the cycle xlu_fold.S's lone one does (7 after its issue, a cycle later), the second 2 cycles after it (8 after its own), once the output has passed the first's two slots"
 wide=$(said xlu-wide "issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0")
 report "exit ${rc[xlu-wide]}, lines $wide, commits $(times xlu-wide "commit xlu_pop: 7 cycles after its issue")" \
   "exit 0, lines 1, commits 1" \
-  "with tpu_xlu_bytes_per_cycle: 1024 (two 32-bit elements on 128 lanes) both elements enter the stages in one cycle and the pop takes both slots in one: it ends two cycles sooner, in 7"
+  "with tpu_xlu_bytes_per_cycle: 1024 (two 32-bit elements on 128 lanes) both elements enter the stages in one cycle and it ends a cycle sooner, in 7"
 issued=$(said xlu-issue "issue xlu_pop: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0")
-report "exit ${rc[xlu-issue]}, lines $issued, commits $(times xlu-issue "commit xlu_pop: 10 cycles after its issue")" \
+report "exit ${rc[xlu-issue]}, lines $issued, commits $(times xlu-issue "commit xlu_pop: 9 cycles after its issue")" \
   "exit 0, lines 1, commits 1" \
-  "with tpu_xlu_issue_width: 2 the pop issues in the push's cycle, before the push's elements are in the input queue, and ends in the same cycle as when issued a cycle later: 10 after its own issue"
+  "with tpu_xlu_issue_width: 2 the pop issues in the push's cycle, before the push's elements are in the input queue, and ends in the same cycle as when issued a cycle later: 9 after its own issue"
 
 delay=$(said xlu "issue xlu_push: the first, input queue 0, output queue 0" \
   "issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 0")
-report "exit ${rc[xlu]}, lines $delay, commits $(times xlu "commit xlu_pop: 9 cycles after its issue")" \
+report "exit ${rc[xlu]}, lines $delay, commits $(times xlu "commit xlu_pop: 8 cycles after its issue")" \
   "exit 0, lines 2, commits 2" \
-  "a pop is issued the cycle after its tile's last push, whose two elements are in the input queue; they enter the stages one a cycle from the next, the last is in the buffer 3 later, the tile is taken in the next, its slots leave the line in the next and are taken one a cycle in the next two: both tiles' first pops commit in 9 (the second tile's second pop, behind the first, in 10: the unit's output rate is shared by its pops)"
+  "a pop is issued the cycle after its tile's last push, whose two elements are in the input queue; they enter the stages one a cycle from the next, the last is in the buffer 3 later, the tile is taken in the next, its slots leave the line in the next and are taken together in the one after: both tiles' first pops commit in 8"
 
 report "exit ${rc[xlu-pattern]}, sets $(lines xlu-pattern "issue xlu_set_pattern:"), commits $(lines xlu-pattern "commit xlu_pop:")" \
   "exit 0, sets 3, commits 2" \
   "a set pattern is taken by the pushes after it on gem5 too: both tiles' first pops are accepted, the second's with a set between its pushes"
 
-report "commits $(times xlu-pattern "commit xlu_pop: 9 cycles after its issue") and $(times xlu-move "commit xlu_pop: 12 cycles after its issue"), $(times xlu-move-exchange "commit xlu_pop: 9 cycles after its issue")" \
+report "commits $(times xlu-pattern "commit xlu_pop: 8 cycles after its issue") and $(times xlu-move "commit xlu_pop: 11 cycles after its issue"), $(times xlu-move-exchange "commit xlu_pop: 8 cycles after its issue")" \
   "commits 2 and 2, 2" \
-  "a move's tile passes tpu_xlu_move_latency_cycles (6 in xlu_move.yml): its first pops commit in 12, 3 cycles later than through 3 stages; an exchange's tile passes tpu_xlu_exchange_32bit_latency_cycles (3): xlu.S's two first pops commit in 9, as on xlu.yml"
+  "a move's tile passes tpu_xlu_move_latency_cycles (6 in xlu_move.yml): its first pops commit in 11, 3 cycles later than through 3 stages; an exchange's tile passes tpu_xlu_exchange_32bit_latency_cycles (3): xlu.S's two first pops commit in 8, as on xlu.yml"
 
 pushes=("issue xlu_push: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 0" \
-  "issue xlu_push: 9 cycles after the last issue, 0 in flight, input queue 1, output queue 0")
+  "issue xlu_push: 8 cycles after the last issue, 0 in flight, input queue 1, output queue 0")
 for queues in "2 0" "3 0" "4 1" "5 2" "6 3" "7 4"; do
   pushes+=("issue xlu_push: 1 cycles after the last issue, 0 in flight, input queue ${queues% *}, output queue ${queues#* }")
 done
-report "lines $(said xlu "${pushes[@]}"), waits $(times xlu "commit xlu_push: 8 cycles after its issue") and $(times xlu "commit xlu_push: 2 cycles after its issue")" \
+report "lines $(said xlu "${pushes[@]}"), waits $(times xlu "commit xlu_push: 7 cycles after its issue") and $(times xlu "commit xlu_push: 2 cycles after its issue")" \
   "lines 8, waits 1 and 1" \
-  "the push after the pop is issued behind it and waits at the head until it ends (8 cycles); then pushes of two are issued one per cycle while the input queue has room, the last waiting at the head 2 cycles for it"
+  "the push after the pop is issued behind it and waits at the head until it ends (7 cycles); then pushes of two are issued one per cycle while the input queue has room, the last waiting at the head 2 cycles for it"
 
 full=$(said xlu \
   "issue xlu_pop: 1 cycles after the last issue, 0 in flight, input queue 2, output queue 16" \
   "issue xlu_pop: 1 cycles after the last issue, 1 in flight, input queue 1, output queue 16")
-report "lines $full of $(lines xlu issue), commits $(times xlu "commit xlu_pop: 10 cycles after its issue")" "lines 2 of 13, commits 1" \
-  "the buffer holds the whole tile, 16 + 2 elements, and the line never stops; the second pop is issued the cycle after the first and waits behind it at the head; the unit's output rate is shared by its pops, so it takes its 2 slots in the two cycles after the first pop's last: it commits in 10, 2 cycles after the first"
+report "lines $full of $(lines xlu issue), commits $(times xlu "commit xlu_pop: 9 cycles after its issue")" "lines 2 of 13, commits 1" \
+  "the buffer holds the whole tile, 16 + 2 elements, and the line never stops; the second pop is issued the cycle after the first and waits behind it at the head; the output passes the first pop's 2 slots in two cycles, so it takes its own 2 cycles after the first and commits in 9"
 
 echo "-- one-cycle instructions"
 on_gem5 one_cycle one_cycle "$BUILD/tpu-trace.yml"

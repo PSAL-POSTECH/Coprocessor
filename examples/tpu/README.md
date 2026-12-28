@@ -368,9 +368,9 @@ spends one slot of `issue` (`tpu_xlu_issue_width` a cycle;
   slot per element, or `vpu_num_lanes` slots for an exchange
   ([xlu.hpp](xlu.hpp)).
 - The whole result leaves together, through the output line of one stage, as
-  one entry of that many slots. Each pop takes `vl` of them, at most the
-  rate a cycle
-  ([xlu.hpp](xlu.hpp)).
+  one entry of that many slots. A pop takes its `vl` in one cycle once they
+  are all there; the next takes its own when the output has passed them, the
+  rate a cycle ([xlu.hpp](xlu.hpp)).
 - A push after a pop drops what is left of a fold's or an exchange's result
   ([xlu.hpp](xlu.hpp)); a move's leftover slots stay, and
   the next pop takes them before any new tile.

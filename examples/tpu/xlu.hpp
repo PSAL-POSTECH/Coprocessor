@@ -3,10 +3,13 @@
 // into its buffer.
 // A tile closes at a push that says it is the last (rd[4]), or at the first pop after pushes; a
 // closed tile's result is made (moved, exchanged or folded) once all its elements are in the buffer
-// and the output queue has room for it, and leaves the output line into the output queue, where
-// pops take it. So a closed tile's result can wait while the next tile is pushed. The first push
-// after a pop forgets what that pop's result has left, unless the result is a move's. A pop asking
-// more slots than its result has left is a fault, as is one whose pattern cannot walk its tile.
+// and the output queue has room for it, and leaves the output line into the output queue. So a
+// closed tile's result can wait while the next tile is pushed. A pop whose slots are all there takes
+// them in one cycle (1, a v6e XLU result pop's latency in libtpu), and tpu_xlu_bytes_per_cycle spaces
+// the next pop (4 cycles after a register's, libtpu's GetResourceLatency), not the core. The first
+// push after a pop forgets what that pop's result has left, unless the result is a move's. A pop
+// asking more slots than its result has left is a fault, as is one whose pattern cannot walk its
+// tile.
 //
 // A machine may hold several of these, each its own unit: constructed with a unit number u, it
 // takes only the pushes whose rd[3:0] is u, the pops whose rs2 is u, the xlu_push_reduce whose
@@ -132,7 +135,6 @@ class Xlu : public cp::Unit {
   struct Pop {
     bool     started = false;
     bool     short_  = false;
-    uint64_t taken   = 0;
     uint64_t left    = 0;
     uint64_t seq     = 0;
   };
@@ -267,6 +269,7 @@ class Xlu : public cp::Unit {
     skip_          = 0;
     seq_           = 0;
     line_slots_    = 0;
+    out_bytes_     = 0;
     keep_          = false;
     entered_       = 0;
     left_lines_    = 0;
@@ -279,7 +282,10 @@ class Xlu : public cp::Unit {
   // result made when it can be, then the instructions at the head of insns(), at most
   // tpu_xlu_issue_width starting.
   void cycle() override {
-    out_bytes_ = 0;
+    if (out_bytes_) {
+      out_bytes_ -= std::min(out_bytes_, bytes_);
+      moved();
+    }
     if (pipeline_.length()) {
       Result r = pipeline_.pop();
       line_slots_ -= r.count;
@@ -671,9 +677,9 @@ class Xlu : public cp::Unit {
 
   // vl slots of the output queue, slot i to element i of vd, taken from the result the pops are on,
   // or, when it has none left, from the oldest closed result (a first pop: with none closed, it
-  // closes the open tile). It waits for its slots in the output queue; the pops of a cycle together
-  // take at most tpu_xlu_bytes_per_cycle bytes. One asking more slots than its result has left is a
-  // fault, as is a first pop whose pattern cannot walk the tile it closes.
+  // closes the open tile), all at once when they are all there and the pops before it leave some of
+  // the cycle's tpu_xlu_bytes_per_cycle. One asking more slots than its result has left is a fault,
+  // as is a first pop whose pattern cannot walk the tile it closes.
   bool pop(const Insn &in) {
     if (!pop_.started) {
       if (!issue_.available()) {
@@ -690,7 +696,7 @@ class Xlu : public cp::Unit {
       if (!issue_.utilize(1)) {
         return false;
       }
-      pop_ = {true, left < in.vl, 0, left, first ? pending_.front().seq : 0};
+      pop_ = {true, left < in.vl, left, first ? pending_.front().seq : 0};
       if (first) {
         keep_ = pending_.front().keep;
         pending_.pop_front();
@@ -712,17 +718,12 @@ class Xlu : public cp::Unit {
       return true;
     }
 
-    // The unit's output rate is shared by the pops of a cycle: what one took, the next cannot.
-    const uint64_t element = element_bytes(in.sew_bits);
-    const uint64_t most = (bytes_ - std::min(bytes_, out_bytes_)) / element;
-    const uint64_t take = std::min<uint64_t>({most, in.vl - pop_.taken, output_.length()});
-    if (skip_ || (!take && pop_.taken < in.vl)) {
+    if (skip_ || out_bytes_ >= bytes_ || output_.length() < in.vl) {
       return false;
     }
-    out_bytes_ += take * element;
-    for (uint64_t j = 0; j < take; j++) {
+    out_bytes_ += in.vl * element_bytes(in.sew_bits);
+    for (uint32_t i = 0; i < in.vl; i++) {
       const Column slot = output_.pop();
-      const uint32_t i = static_cast<uint32_t>(pop_.taken + j);
       if (!functional()) {
         continue;
       }
@@ -741,10 +742,6 @@ class Xlu : public cp::Unit {
           default: ctx.vreg_mut<uint32_t>(lane, cp::rd(in))[i] = *slot[lane]; break;
         }
       }
-    }
-    pop_.taken += take;
-    if (pop_.taken < in.vl) {
-      return false;
     }
     pop_ = {};
     complete(in);
@@ -959,7 +956,7 @@ class Xlu : public cp::Unit {
   uint64_t left_lines_    = 0;
   Line     last_line_     = LINES;  // the last group's line, and the cycle it entered
   Cycle    last_entry_    = 0;
-  uint64_t out_bytes_     = 0;  // bytes the pops took this cycle
+  uint64_t out_bytes_     = 0;  // bytes the pops took that the output has not passed yet
   uint64_t skip_          = 0;
   uint64_t seq_           = 0;
   uint64_t line_slots_    = 0;

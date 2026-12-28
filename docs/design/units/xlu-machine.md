@@ -24,7 +24,7 @@ semantics are in `docs/design/ENGINE.md` (§2 timing, §3 per-cycle order and vi
               ▼
         pipeline_   Pipeline<Result> (1, 1)
               ▼
-        output_    Queue<Column>  (65535)  ── each pop takes exactly vl slots into vd
+        output_    Queue<Column>  (65535)  ── each pop takes its vl slots at once into vd
 ```
 
 Plain members: `box_` (the tile: kind, fold, operation, element and pattern-entry counts, the patterns), `pop_` (the
@@ -82,23 +82,25 @@ Everything is in program order: only the head of `insns()` works, and a pop at t
     (`xlu.hpp`).
   - A first pop with `pushed > 0` waits until `buffer_.length() >= pushed`, takes the whole tile, computes the result
     on the functional host and pushes one `Result{out}` into `pipeline_` (`xlu.hpp`).
-  - Every pop then takes slots out of `output_` until it has `vl` (writing `vd` on the functional host, at element
-    width 8, 16 or 32) and completes (`xlu.hpp`). The pops of a cycle together take at most `tpu_xlu_bytes_per_cycle`
-    bytes: one takes at most `rate(sew)` slots, and a pop behind it in the same cycle only what the first left of
-    the bytes. Once the line is idle and `output_`
+  - Every pop then waits until its `vl` slots are all in `output_`, takes them at once (writing `vd` on the functional
+    host, at element width 8, 16 or 32) and completes (`xlu.hpp`): one cycle, the latency libtpu gives a v6e XLU's
+    result pop. The output passes `tpu_xlu_bytes_per_cycle` bytes a cycle (`out_bytes_`: what the pops took that it has
+    not passed yet), and a pop starts taking only in a cycle that has some of them left: the pop after one of eight
+    32-bit elements takes its own 4 cycles later at 1024 bytes a cycle, libtpu's spacing of two result pops of one XLU,
+    and the core goes on meanwhile. Once the line is idle and `output_`
     holds fewer than `vl` slots, nothing can add any: `fail`, exit 1,
     `tpu: xlu pop: <vl> elements asked, <output_.size()> left` (`xlu.hpp`). The count includes slots not yet
     visible.
 
 Timing of a first pop that is already started when its tile completes: if the last group enters the stages in cycle e,
 the tile is visible in `buffer_` from e + L + 1 (L = the pipeline's latency), the pop takes it that cycle, its slots
-are poppable at e + L + 3, and the pop, taking `rate(sew)` a cycle, completes at e + L + 2 + ceil(vl / rate) (this follows from `xlu.hpp` and
+are poppable at e + L + 3, and the pop completes in that cycle (this follows from `xlu.hpp` and
 `include/cp/pipeline.hpp`). Tests that pin it, with a push of 2 followed by its pop, L = 3, one element a
-cycle in and out (`tpu_xlu_bytes_per_cycle: 512` on 128 lanes): the pop commits 9 cycles after its issue; with
-`tpu_xlu_bytes_per_cycle: 1024` (two 32-bit elements) 7; with `tpu_xlu_move_latency_cycles: 6` for a move 12, an exchange 9 (`tests/tpu/run.sh`). With `tpu_xlu_issue_width: 2` the pop is issued in the
-push's cycle, with the input queue still 0, and commits 10 after its own issue (`tests/tpu/run.sh`).
+cycle in and out (`tpu_xlu_bytes_per_cycle: 512` on 128 lanes): the pop commits 8 cycles after its issue; with
+`tpu_xlu_bytes_per_cycle: 1024` (two 32-bit elements) 7; with `tpu_xlu_move_latency_cycles: 6` for a move 11, an exchange 8 (`tests/tpu/run.sh`). With `tpu_xlu_issue_width: 2` the pop is issued in the
+push's cycle, with the input queue still 0, and commits 9 after its own issue (`tests/tpu/run.sh`).
 
-The push after a pop waits at the head until the pop ends (8 cycles in `tests/tpu/run.sh`); pops behind a pop
+The push after a pop waits at the head until the pop ends (7 cycles in `tests/tpu/run.sh`); pops behind a pop
 wait in `insns()` and complete from what is left (`tests/tpu/run.sh`).
 
 ### Faults and refusals

@@ -201,8 +201,8 @@ on_gem5 xlu_units xlu_units "$BUILD/tpuv6e-xlu.yml"
 units=$(said xlu_units "issue xlu1_push_reduce: 0 cycles after the last issue, 1 in flight, input queue 0, output queue 0" \
   "issue xlu1_pop: 0 cycles after the last issue, 1 in flight, input queue 8, output queue 0")
 report "exit ${rc[xlu_units]}, lines $units, commits $(commits xlu_units '[a-z0-9_]*')" \
-  "exit 0, lines 2, commits xlu_push_reduce:1 xlu1_push_reduce:1 xlu_pop:28 xlu1_pop:28 xlu_push_reduce:1 xlu_push_reduce:1 xlu_pop:27 xlu_pop:34" \
-  "a fold with [3] goes to xlu1 and one without to xlu0, issued in one cycle, each unit taking its eight elements one a cycle (512 bytes a cycle) through 10 stages: both pops (rs2 0 and 1) commit in one cycle, 28 after their issue; the same folds both on xlu0 are issued a cycle apart and the second's elements enter behind the first's: its pop commits 8 cycles after the first's"
+  "exit 0, lines 2, commits xlu_push_reduce:1 xlu1_push_reduce:1 xlu_pop:21 xlu1_pop:21 xlu_push_reduce:1 xlu_push_reduce:1 xlu_pop:20 xlu_pop:27" \
+  "a fold with [3] goes to xlu1 and one without to xlu0, issued in one cycle, each unit taking its eight elements one a cycle (512 bytes a cycle) through 10 stages: both pops (rs2 0 and 1) commit in one cycle, 21 after their issue; the same folds both on xlu0 are issued a cycle apart and the second's elements enter behind the first's: its pop commits 8 cycles after the first's"
 
 echo "-- the machine PyTorchSim measures on (examples/tpuv6e/gem5)"
 
