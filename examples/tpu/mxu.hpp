@@ -4,8 +4,9 @@
 // tpu_mxu_registers times them); a format not in the mapping is refused. The rest are required. Each
 // array: an input queue -> a line of tpu_mxu_delay_cycles -> one output queue per half of its
 // columns. The field at 19:15: [1:0] what
-// a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0, a single, is no operand format
-// and faults), and what a vpop writes (0 singles, 1 int32); [2] which operand a vmatprep is for (0
+// a word holds (1 four int8, 2 four 8-bit floats, 3 two bfloat16; 0 a single, an operand format only where the
+// machine states tpu_mxu_single_inputs 1: it is rounded to bfloat16 as it enters, at bfloat16's rows a cycle;
+// else it faults), and what a vpop writes (0 singles, 1 int32); [2] which operand a vmatprep is for (0
 // weights, 1 inputs), whether a vmatmul latches the staged weights, or which half of the columns a
 // vpop takes (0 lower, 1 upper);
 // [4:3] which half of the depth a vmatpush fills (1 lower, 2 upper), of the columns a transposed one
@@ -80,7 +81,7 @@ class Mxu : public cp::Unit {
   static constexpr uint32_t LINE_ROWS = 4;
 
   static uint32_t rows_in_word(uint32_t field) {
-    return (field & FORMAT) == 3 ? 2 : 4;
+    return (field & FORMAT) == 0 ? 1 : (field & FORMAT) == 3 ? 2 : 4;
   }
 
   static uint32_t array_of(const cp_insn &insn) {
@@ -138,6 +139,7 @@ class Mxu : public cp::Unit {
       }
       macs_[format] = static_cast<uint32_t>(macs);
     }
+    singles_ = config.get(SINGLES_KEY) && config.uint(SINGLES_KEY, 0) != 0;
     const uint64_t stages = required(config, DELAY_KEY, "the cycles of each array's line");
     if (stages < 1 || stages > UINT32_MAX) {
       throw cp::ParamError(DELAY_KEY, config.get(DELAY_KEY), "is not a delay in cycles");
@@ -145,7 +147,7 @@ class Mxu : public cp::Unit {
 
     insns().configure(2 * (slots + arrays), slots + arrays);
     uint32_t widest = 1;
-    for (uint32_t format = 1; format <= FORMAT; format++) {
+    for (uint32_t format = 0; format <= FORMAT; format++) {
       widest = std::max(widest, rows_a_cycle(format));
     }
     entry_.set_width(widest * arrays);
@@ -396,14 +398,15 @@ class Mxu : public cp::Unit {
 
   // The name of what an operand's words hold.
   static const char *kind_name(uint32_t kind) {
-    static const char *const names[] = {"", "int8", "E4M3", "bfloat16", "", "", "E5M2", ""};
+    static const char *const names[] = {"single", "int8", "E4M3", "bfloat16", "", "", "E5M2", ""};
     return names[kind & 7];
   }
 
   // Rows of `format` that enter the line together, one entry a cycle: tpu_mxu_registers times the
-  // format's tpu_mxu_macs_per_pe member; 0 for a format the mapping has no member for.
+  // format's tpu_mxu_macs_per_pe member; 0 for a format the mapping has no member for. A single is rounded to
+  // bfloat16 as its word enters the queue: its rows enter as bfloat16's do.
   uint32_t rows_a_cycle(uint32_t format) const {
-    return registers_ * macs_[format];
+    return registers_ * macs_[format == 0 ? FORMAT : format];
   }
 
   // Two results of one column added as a vpop of [3] adds them: int32 as an int32 accumulator
@@ -462,14 +465,14 @@ class Mxu : public cp::Unit {
                 "vpop: [2] names the upper half of the columns, which an array of lanes x lanes has not");
     }
 
-    if (format == 0) {
+    if (format == 0 && !singles_) {
       return no(why,
                 "%s: format 0 (singles) is not an operand format; the matrix unit takes int8, 8-bit floats and bfloat16",
                 what);
     }
-    if (macs_[format] == 0) {
+    if (rows_a_cycle(format) == 0) {
       return no(why, "%s: tpu_mxu_macs_per_pe has no %s, so the machine has no operand format %u",
-                what, MACS_KEYS[format] + sizeof("tpu_mxu_macs_per_pe"), format);
+                what, MACS_KEYS[format == 0 ? FORMAT : format] + sizeof("tpu_mxu_macs_per_pe"), format);
     }
     const State   &s       = arrays_[which]->state;
     const Operand  operand = !prep && !push ? INPUTS : prep && (field & SECOND) ? INPUTS : WEIGHTS;
@@ -797,11 +800,25 @@ class Mxu : public cp::Unit {
         });
         break;
       }
+      case 0:
+        gather_rows<1>(ctx, insn, lane, dst, stride, limit, [](uint32_t word, uint32_t) {
+          return bf16_to_float(single_to_bf16(word));
+        });
+        break;
       default:
         gather_rows<2>(ctx, insn, lane, dst, stride, limit, [](uint32_t word, uint32_t slot) {
           return bf16_to_float(static_cast<uint16_t>(word >> (16 * slot)));
         });
     }
+  }
+
+  // A single's bits rounded to bfloat16, to nearest-even (as the misc unit's pack rounds); a NaN stays a
+  // quiet NaN.
+  static uint16_t single_to_bf16(uint32_t bits) {
+    if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu)) {
+      return static_cast<uint16_t>((bits >> 16) | 0x0040u);
+    }
+    return static_cast<uint16_t>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
   }
 
   // An int8 value as a float tile holds it; 0 for what no int8 is (a weight a float tile left at a
@@ -1170,6 +1187,7 @@ class Mxu : public cp::Unit {
   static constexpr const char *ARRAYS_KEY    = "tpu_mxu_units";
   static constexpr const char *REGISTERS_KEY = "tpu_mxu_registers";
   static constexpr const char *SLOTS_KEY     = "tpu_mxu_issue_slots";
+  static constexpr const char *SINGLES_KEY   = "tpu_mxu_single_inputs";
   static constexpr const char *MACS_KEYS[4]  = {"", "tpu_mxu_macs_per_pe.int8",
                                                 "tpu_mxu_macs_per_pe.fp8",
                                                 "tpu_mxu_macs_per_pe.bf16"};
@@ -1183,6 +1201,7 @@ class Mxu : public cp::Unit {
   cp::Port                    pop_{*this, "pop", 256};
   uint32_t                     registers_    = 1;
   uint32_t                     macs_[4]      = {0, 0, 0, 0};
+  bool                         singles_      = false;
   size_t                       units_        = 1;
 };
 
