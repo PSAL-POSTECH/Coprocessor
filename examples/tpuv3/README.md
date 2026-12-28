@@ -612,8 +612,8 @@ Why each value:
   MXU and the transpose unit ([Norrie][norrie], p.4; [CACM 2020][cacm], p.70).
   No source states the v3's, for two MXUs.
 
-The two LSQ requests, the six integer units and the VALU slots of conversions
-and pushes (none) are the tpu machine's
+The two LSQ requests, the six integer units and the VALU slots of Misc
+instructions and pushes (none) are the tpu machine's
 ([examples/tpu/README.md](../tpu/README.md)). They are not measured on the
 v3.
 

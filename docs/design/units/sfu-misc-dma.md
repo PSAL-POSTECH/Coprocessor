@@ -169,9 +169,9 @@ instructions commit 1 cycle after their issue (`tests/tpu/run.sh:125-129`).
   cycle, at most W Misc instructions issue a cycle: 2 with `tpu_misc_issue_width: 2`, 3 with `tpu_misc_issue_width: 3`
   (`tests/tpu/run.sh:164-183`).
 - **Latency.** `tpu_misc_latency_cycles` must be at least 1: `tpu_misc_latency_cycles: '0' is not a latency: at least 1`.
-- **VALU slots.** On gem5 a `pack`, `unpack_lo`, `unpack_hi` or `unpack_b11` also takes `tpu_misc_valu_slots` VALU
-  slots of the CPU for each register it writes, before its issue (`examples/tpu/gem5/machine.py`, `VALU_SLOTS`); the
-  unit does not see them.
+- **VALU slots.** On gem5 a `pack`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum` or `maximum` also takes
+  `tpu_misc_valu_slots` VALU slots of the CPU for each register it writes, before its issue
+  (`examples/tpu/gem5/machine.py`, `VALU_SLOTS`); the unit does not see them.
 - **Counter.** `MISC.instructions` has capacity W. Ten independent instructions are accepted two a cycle for five
   cycles; the counter reads 10 and all 10 commit (`tests/tpu/ports.cc:153-174`).
 - **Trace.** Misc adds nothing to the issue line (the default `trace_queues`, `include/cp/unit.hpp:45-46`).

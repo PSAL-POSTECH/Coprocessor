@@ -1,6 +1,6 @@
-# What the Misc unit's conversions and the special-function unit's pushes take of the v6e machine's four VALUs. A
-# window a question, its answer in run.sh. No op of a window waits on another, so only the units bound the issue; 40
-# dependent scalar adds after the reset and after the ops, as in valu.S.
+# What the Misc unit's conversions, minimum and maximum and the special-function unit's pushes take of the v6e machine's
+# four VALUs. A window a question, its answer in run.sh. No op of a window waits on another, so only the units bound the
+# issue; 40 dependent scalar adds after the reset and after the ops, as in valu.S.
     .option norvc
 
 .macro open
@@ -31,6 +31,14 @@
 
 .macro unpack_b11 vd
     sf.vc.v.iv 0x2, \vd, v0, 0xa
+.endm
+
+.macro minimum vd
+    sf.vc.v.vv 0x0, \vd, v0, v4
+.endm
+
+.macro maximum vd
+    sf.vc.v.vv 0x1, \vd, v0, v4
 .endm
 
 .macro push
@@ -131,6 +139,15 @@ main:
     .endr
     .rept 16
     pop     v12
+    .endr
+    close
+
+    open
+    .rept 8
+    four_adds
+    minimum v12
+    four_adds
+    maximum v13
     .endr
     close
 

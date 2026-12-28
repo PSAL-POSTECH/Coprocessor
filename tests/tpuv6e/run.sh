@@ -240,8 +240,8 @@ report "busy $(slots 3 4) cycles" "busy 12 8 cycles" \
   "slots.S: 24 words in groups of four registers: a pack writes three and may take its slots in two cycles (sixteen in 12), an sfu_push pushes the whole group (four with a vfadd of three registers each in 7, and one more as the VALUs are 2 deep)"
 report "busy $(slots 5 6) cycles" "busy 1 10 cycles" \
   "slots.S: a pack squashed with part of its slots leaves none to the next: the packs behind a jump run a cycle, and eleven of three registers at its target 9 cycles more"
-report "busy $(slots 7 8 9) cycles" "busy 21 21 21 cycles" \
-  "slots.S: sixteen turns of four vfadds and one pack, unpack_lo or sfu_push of one register take 5 cycles to the vfadds' 4, as on a v6e, and one more as the VALUs are 2 deep"
+report "busy $(slots 7 8 9 10) cycles" "busy 21 21 21 21 cycles" \
+  "slots.S: sixteen turns of four vfadds and one pack, one unpack_lo, one sfu_push, or a minimum and a maximum in turn, of one register, take 5 cycles to the vfadds' 4, as on a v6e, and one more as the VALUs are 2 deep"
 timeout 300 "$GEM5" -d "$BUILD/m5out-tpuv6e-machine-other" "$MACHINE" -c "$BUILD/tpuv6e-valu" --model "$BUILD/libprint_args.so" \
   --machine-config "$BUILD/tpuv6e-128.yml" > "$BUILD/tpuv6e-machine-other.gem5.log" 2>&1
 rc[machine-other]=$?

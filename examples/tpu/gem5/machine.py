@@ -90,7 +90,7 @@ class MultiBankMemorySystem():
 
 # The instructions, by the model's names, that take VALU slots besides their unit's, under the key that says how many
 # for each register.
-VALU_SLOTS = {"tpu_misc_valu_slots": ["pack", "unpack_lo", "unpack_hi", "unpack_b11"],
+VALU_SLOTS = {"tpu_misc_valu_slots": ["pack", "unpack_lo", "unpack_hi", "unpack_b11", "minimum", "maximum"],
               "tpu_sfu_push_valu_slots": ["sfu_push"]}
 
 def values(settings, path):

@@ -978,17 +978,18 @@ system.cpu.numCycles` and `gem5_window <m5out> 1 system.cpu.units.Vpu.admitted`
 (`scripts/sim.sh`).
 </details>
 
-### The VALU slots of a conversion and a push
+### The VALU slots of a conversion, a maximum and a push
 
-`tpu::Misc` converts between f32 and bf16 and `tpu::Sfu` takes a push, but on a
-v6e both also take slots of the vector ALU: a conversion one for each register
-it writes (a `pack` of two registers into one takes one), a push into the EUP
-one for each register pushed, a pop none. Four vector additions and one of them
-take 1.25 cycles, the four alone 1.00 (tpu-perf-archive
-runs/v6e/hw/vector_slots/2026-12-28_pallas; `unpack_b11`, the same instruction
-with another field, was not among them). The machine states it as
-`tpu_misc_valu_slots: 1` and `tpu_sfu_push_valu_slots: 1`, and gem5 takes the
-slots before it issues the instruction
+`tpu::Misc` converts between f32 and bf16 and takes the NaN-carrying `minimum`
+and `maximum`, `tpu::Sfu` takes a push, but on a v6e they also take slots of the
+vector ALU: a conversion, a `minimum` or a `maximum` one for each register it
+writes (a `pack` of two registers into one takes one), a push into the EUP one
+for each register pushed, a pop none. Four vector additions and one of them take
+1.25 cycles, the four alone 1.00 (tpu-perf-archive
+runs/v6e/hw/vector_slots/2026-12-28_pallas, without an `unpack_b11` and a
+`minimum`, which take what an `unpack_lo` and a `maximum` do here). The machine
+states it as `tpu_misc_valu_slots: 1` and `tpu_sfu_push_valu_slots: 1`, and gem5
+takes the slots before it issues the instruction
 ([gem5 adapter, Issue](../../adapters/gem5/README.md#3-issue)).
 
 `tests/tpuv6e/slots.S` on this machine, "busy" as above, a cycle longer where a
@@ -999,8 +1000,9 @@ vector operation is the last, whose VALU is 2 deep:
  16 packs of 24 words, 3 registers written      busy 12          a pack's slots may lie in two cycles
  4 turns of an sfu_push of 24 words in a
    group of 4 and a vfadd of 24 words           busy  8          4 slots, the group's, and 3
- 16 turns of 4 vfadds and a pack, an unpack_lo
-   or an sfu_push of one register               busy 21          1.25 cycles a turn; valu.S's 64 ops alone 17
+ 16 turns of 4 vfadds and a pack, an unpack_lo,
+   a minimum or maximum in turn or an sfu_push
+   of one register                              busy 21          1.25 cycles a turn; valu.S's 64 ops alone 17
 ```
 
 ### Two LSQ requests and two more integer units
