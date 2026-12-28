@@ -859,7 +859,7 @@ tpu.simulate(tpu.machine(tpu.arguments(), tpu.vliw_pool, tpu.multiport_scratchpa
 
 Every value is the machine description's ([`examples/tpu/README.md`](../tpu/README.md),
 "The machine's keys"). [`machine.yml`](machine.yml) is the v6e machine of 128
-lanes: `vpu_valu_slots: 4`, `tpu_misc_valu_slots: 1`, `tpu_sfu_push_valu_slots: 1`,
+lanes: `vpu_valu_slots: 4`, `tpu_misc_valu_slots: 1`, `tpu_sfu_push_valu_slots: 1`, `tpu_misc_issue_width: 4`,
 `vpu_spad_load_ports: 3`, `vpu_spad_store_ports: 2`,
 `vpu_spad_access_ports: 4`, `vpu_spad_latency_cycles: 1`, `core_freq_mhz: 1751`
 (TOGSim's v6e clock; a cycle of 571 ticks), and the rest the tpu machine's (2
@@ -1003,6 +1003,26 @@ vector operation is the last, whose VALU is 2 deep:
  16 turns of 4 vfadds and a pack, an unpack_lo,
    a minimum or maximum in turn or an sfu_push
    of one register                              busy 21          1.25 cycles a turn; valu.S's 64 ops alone 17
+```
+
+### Misc instructions a cycle: as many as there are VALU slots
+
+On a v6e, a register of f32 rounded to bf16, widened again and added to takes
+0.750 cycles, and two registers through one of bf16 1.249 (tpu-perf-archive
+runs/v6e/hw/vector_slots/2026-12-28_pallas, `conv.h` and `conv.w`): three and
+five slots at four a cycle, two and three of them conversions. The tpu machine's
+two Misc instructions a cycle would make them 1.00 and 1.50. The run shows no
+limit of the conversions' own and does not tell one of three a cycle from none,
+so the machine states as many as there are slots.
+
+`tests/tpuv6e/convert.S` is those steps, 48 and 32 of them, "busy" as above:
+
+```
+ tpu_misc_issue_width       2          3          4      v6e
+ conv.h                  busy 49    busy 37    busy 37
+   cycles a step           1.00       0.75       0.75   0.750
+ conv.w                  busy 49    busy 41    busy 41
+   cycles a step           1.50       1.25       1.25   1.249
 ```
 
 ### Two LSQ requests and two more integer units

@@ -37,7 +37,7 @@ commits() {
 # unit_stat <run> <group> <counter>: the value of cp.<group>.<counter> in the run's one dump
 unit_stat() { awk -v want=".cp.$2.$3" 'substr($1, length($1) - length(want) + 1) == want { print $2; exit }' "$BUILD/m5out-tpuv6e-$1/stats.txt"; }
 
-for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu wma slots xlu_units ../tpu/loads; do
+for program in mxu mxu_lower mxu_int8 mxu_fp8 mxu_rate mxu_arrays mxu_slots sfu scratchpad valu wma slots convert xlu_units ../tpu/loads; do
   rv_program "$HERE/$program.S" "$BUILD/tpuv6e-${program##*/}" || { echo "FAIL  $program.S does not build"; exit 2; }
 done
 
@@ -218,7 +218,7 @@ on_machine() {
 config() { gem5_config "$BUILD/m5out-tpuv6e-machine-$1" "${@:2}"; }
 window() { gem5_window "$BUILD/m5out-tpuv6e-machine-$1" "${@:2}"; }
 
-for program in scratchpad valu wma slots loads; do on_machine $program; done
+for program in scratchpad valu wma slots convert loads; do on_machine $program; done
 report "exit ${rc[machine-scratchpad]}, ports $(config scratchpad system.spad load_ports) $(config scratchpad system.spad store_ports) $(config scratchpad system.spad access_ports), latency $(config scratchpad system.spad latency); requests $(config scratchpad system.cpu executeLSQRequestsQueueSize); integer units $(grep -c '^opClass=IntAlu$' "$BUILD/m5out-tpuv6e-machine-scratchpad/config.ini"), VALUs $(grep -c '^unit=Vpu$' "$BUILD/m5out-tpuv6e-machine-scratchpad/config.ini")" \
   "exit 0, ports 3 2 4, latency 1; requests 2; integer units 6, VALUs 4" \
   "the v6e machine: a scratchpad of 3 load, 2 store and 4 access ports a cycle, two LSQ requests, six integer units and four VALUs"
@@ -242,6 +242,9 @@ report "busy $(slots 5 6) cycles" "busy 1 10 cycles" \
   "slots.S: a pack squashed with part of its slots leaves none to the next: the packs behind a jump run a cycle, and eleven of three registers at its target 9 cycles more"
 report "busy $(slots 7 8 9 10) cycles" "busy 21 21 21 21 cycles" \
   "slots.S: sixteen turns of four vfadds and one pack, one unpack_lo, one sfu_push, or a minimum and a maximum in turn, of one register, take 5 cycles to the vfadds' 4, as on a v6e, and one more as the VALUs are 2 deep"
+report "exit ${rc[machine-convert]}, busy $(window convert 1 system.cpu.units.Vpu.admitted) $(window convert 2 system.cpu.units.Vpu.admitted) cycles" \
+  "exit 0, busy 37 41 cycles" \
+  "convert.S: a register of f32 rounded to bf16, widened and added to takes 0.75 cycles, two through one of bf16 1.25, as on a v6e (48 and 32 steps in 36 and 40, and one more as the VALUs are 2 deep): the VALU slots bound them, not the Misc unit's width"
 timeout 300 "$GEM5" -d "$BUILD/m5out-tpuv6e-machine-other" "$MACHINE" -c "$BUILD/tpuv6e-valu" --model "$BUILD/libprint_args.so" \
   --machine-config "$BUILD/tpuv6e-128.yml" > "$BUILD/tpuv6e-machine-other.gem5.log" 2>&1
 rc[machine-other]=$?
