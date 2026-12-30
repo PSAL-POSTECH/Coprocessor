@@ -164,6 +164,19 @@ k_pack:
     mv      a0, t0
     ret
 
+# The interleaved bf16 pack: a0 holds 2 * vl singles, the first vl to vs2 and the next vl to vs1; a1 receives vl words.
+    .globl k_pack_interleaved
+k_pack_interleaved:
+    vsetvli t0, a2, e32, m1, ta, ma
+    slli    t1, t0, 2
+    add     t1, a0, t1
+    vle32.v v8, (a0)
+    vle32.v v9, (t1)
+    sf.vc.v.vv 0x3, v16, v8, v9
+    vse32.v v16, (a1)
+    mv      a0, t0
+    ret
+
 # The f32 minimum and maximum (sf.vc.v.vv 0x0, 0x1): a0 holds vl singles to vs2, a1 vl singles to vs1; a2 receives
 # the minimums then the maximums, vl each.
 .macro extremes name, lmul, vd, vs2, vs1, vd2

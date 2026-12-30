@@ -1,9 +1,9 @@
-// The bf16 pack on every lane: 4096 singles a lane, listed values (ties, NaNs, infinities, the ends of the
+// The bf16 pack and the interleaved one on every lane: 4096 singles a lane, listed values (ties, NaNs, infinities, the ends of the
 // range) then any bits, packed two to a word. Checked against bf16 rounding to nearest, ties to even, a NaN
-// kept a NaN. Output: the count of words and of wrong ones; exit 1 on any wrong one.
+// kept a NaN. Output, for each: the count of words and of wrong ones; exit 1 on any wrong one.
 #include "common.h"
 
-kernel k_pack;
+kernel k_pack, k_pack_interleaved;
 
 #define IN 0ul
 #define OUT (128ul * 1024)
@@ -20,7 +20,7 @@ static uint16_t bf16(uint32_t u) {
   return (uint16_t)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
 }
 
-int main(void) {
+static int check(const char *name, kernel pack, int interleaved) {
   const unsigned listed = sizeof LISTED / sizeof LISTED[0];
   for (unsigned lane = 0; lane < LANES; lane++)
     for (unsigned long i = 0; i < SINGLES; i++)
@@ -31,20 +31,24 @@ int main(void) {
   unsigned long words = 0;
   while (2 * words < SINGLES) {
     const unsigned long base = 2 * words;
-    const unsigned long vl = k_pack(spad(0, IN + 4 * base), spad(0, OUT + 4 * words), (SINGLES - base) / 2);
+    const unsigned long vl = pack(spad(0, IN + 4 * base), spad(0, OUT + 4 * words), (SINGLES - base) / 2);
     unsigned long wrong = 0;
     for (unsigned lane = 0; lane < LANES; lane++)
       for (unsigned long w = 0; w < vl; w++) {
-        // Word w of the group: elements 2w and 2w + 1 of vs2 ++ vs1, the first in the low half.
-        const unsigned long e = 2 * w, f = 2 * w + 1;
+        // Word w of the group, low half then high: elements 2w and 2w + 1 of vs2 ++ vs1, or w of vs1 and w of vs2.
+        const unsigned long e = interleaved ? vl + w : 2 * w, f = interleaved ? w : 2 * w + 1;
         const uint32_t a = *(uint32_t *)spad(lane, IN + 4 * (e < vl ? base + e : base + vl + e - vl));
         const uint32_t b = *(uint32_t *)spad(lane, IN + 4 * (f < vl ? base + f : base + vl + f - vl));
         const uint32_t want = bf16(a) | (uint32_t)bf16(b) << 16;
         if (*(uint32_t *)spad(lane, OUT + 4 * (words + w)) != want) wrong++;
       }
-    if (wrong) { printf("pack: %lu wrong of %lu words at word %lu\n", wrong, vl * LANES, words); return 1; }
+    if (wrong) { printf("%s: %lu wrong of %lu words at word %lu\n", name, wrong, vl * LANES, words); return 1; }
     words += vl;
   }
-  printf("pack: %lu words a lane, 0 wrong\n", words);
+  printf("%s: %lu words a lane, 0 wrong\n", name, words);
   return 0;
+}
+
+int main(void) {
+  return check("pack", k_pack, 0) || check("pack_interleaved", k_pack_interleaved, 1);
 }

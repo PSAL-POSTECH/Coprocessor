@@ -146,8 +146,8 @@ keyed
 
 echo "-- checked against a formula, which the old Spike has no answer for"
 on_model pack -- pack; rc=$?
-if [ "$rc" = 0 ] && grep -Fq ", 0 wrong" "$OUT/pack.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
-echo "  the bf16 pack (sf.vc.v.vv): $(tail -n1 "$OUT/pack.out") (exit $rc)"
+if [ "$rc" = 0 ] && [ "$(grep -c ", 0 wrong" "$OUT/pack.out")" = 2 ]; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
+echo "  the bf16 packs (sf.vc.v.vv 2, 3): $(paste -sd" " "$OUT/pack.out") (exit $rc)"
 on_model unpack -- unpack; rc=$?
 if [ "$rc" = 0 ] && grep -Fq ", 0 wrong" "$OUT/unpack.out"; then printf 'PASS'; else printf 'FAIL'; failed=1; fi
 echo "  the bf16 unpack (sf.vc.v.iv 8, 9): $(tail -n1 "$OUT/unpack.out") (exit $rc)"
