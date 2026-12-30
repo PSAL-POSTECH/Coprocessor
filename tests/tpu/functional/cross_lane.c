@@ -22,9 +22,15 @@ static void lane_numbers(unsigned long count) {
     for (unsigned long i = 0; i < count; i++) *(uint32_t *)spad(lane, LANE_NUMBERS + 4 * i) = random_below(LANES + 2);
 }
 static unsigned long pushed, left;  // elements per lane of the tile not yet taken; slots of the result not yet popped
-// The shuffle before the crossing reads a pattern when the field's [4:3] is 2: the one set before the push.
+// The shuffle before the crossing reads a pattern when the field's [4:3] is 2: the one set before the push. What the
+// pops have left of an exchange's result is popped first, unread.
 static void push(unsigned width, unsigned operation, unsigned long count) {
   const unsigned bytes = 1u << width;
+  while ((operation & 4) && left) {
+    const unsigned long some = left < 8 ? left : 8;
+    if (POP[width](0, spad(0, OUT), some) != some) puts("a pop did not take every element");
+    left -= some;
+  }
   for (unsigned lane = 0; lane < LANES; lane++)
     for (unsigned long i = 0; i < count; i++) {
       const uint32_t value = random32();
@@ -36,11 +42,9 @@ static void push(unsigned width, unsigned operation, unsigned long count) {
   if (PUSH[width](spad(0, IN), 0, count, operation, 0) != count) puts("a push did not take every element");
   pushed += count;
 }
-// At most what is left of the result: a slot an element, LANES for an exchange ([2]), whose rest the pushes after it
-// drop; with nothing left, the pushes since are the next tile. The shuffle after reads a pattern when the field's
+// At most what is left of the result: a slot an element, LANES for an exchange ([2]); with nothing left, the pushes since are the next tile. The shuffle after reads a pattern when the field's
 // [1:0] is 2: it is loaded, as wide as that tile is by then.
 static void pop(unsigned width, unsigned operation, unsigned long count) {
-  if (pushed && (operation & 4)) left = 0;
   if (!left && pushed) {
     left = operation & 4 ? LANES : pushed;
     if ((operation & 3) == 2) {
@@ -92,7 +96,7 @@ int main(int argc, char **argv) {
       push(width, operation, 2);
       pop(width, operation, 2);
       pop(width, operation, 8);
-      // A move's tile waits behind what the last pop left, the rest first; an exchange's replaces it.
+      // A move's tile waits behind what the last pop left, the rest first.
       push(width, operation, 4);
       pop(width, operation, 1);
       push(width, operation, 2);

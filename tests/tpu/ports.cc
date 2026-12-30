@@ -257,12 +257,11 @@ void fewer_pushed() {
             "\"; expected 1, \"" + one_line(expected) + "\"");
 }
 
-// Tiles of 4 popped by 2 twice, a tile every 13 cycles. Tile 0: its pop is issued 1 cycle after its push, the second
-// pop 1 after that, the next push 11 after that. Every later tile: its first pop 2 cycles after its push, the second 1
-// after it, the next push 10 after that. insns() holds 2 instructions (2 x tpu_xlu_issue_width): a push enters it when
-// the tile before's first pop leaves, beside that tile's second pop, which takes its 2 slots one a cycle (16 bytes a
-// cycle, an element of 4 lanes x 4 bytes, the rate shared by both pops) and leaves 2 cycles later; only then has the
-// next pop room.
+// Tiles of 4 popped by 2 twice, a tile every 8 cycles. Tile 0: its pop is issued 1 cycle after its push, the second
+// pop 1 after that, the next push 6 after that. Every later tile: its first pop 2 cycles after its push, the second 1
+// after it, the next push 5 after that. insns() holds 2 instructions (2 x tpu_xlu_issue_width): a push enters it when
+// the tile before's first pop leaves, beside that tile's second pop, which leaves 2 cycles later, when the output has
+// passed the first pop's 2 slots (16 bytes a cycle, an element of 4 lanes x 4 bytes); only then has the next pop room.
 void xlu_shallower() {
   Run run;
   int as_first = 0, first_pop = 0, first_rest = 0, first_push = 0;
@@ -272,14 +271,14 @@ void xlu_shallower() {
     if (tile == 0) {
       first_pop = pop, first_rest = rest, first_push = push;
     }
-    as_first += tile > 0 && pop == 2 && rest == 1 && push == 10;
+    as_first += tile > 0 && pop == 2 && rest == 1 && push == 5;
   }
-  check(first == 1 && first_pop == 1 && first_rest == 1 && first_push == 11,
+  check(first == 1 && first_pop == 1 && first_rest == 1 && first_push == 6,
         "xlu: tile 0 pushed by 4 in cycle " + n(first) + ", its pops " + n(first_pop) + " and " + n(first_rest) +
-            " cycles after, the next push " + n(first_push) + " after that; expected 1, 1 and 1, 11");
+            " cycles after, the next push " + n(first_push) + " after that; expected 1, 1 and 1, 6");
   check(as_first == 99, "xlu: 99 later tiles pushed by 4 and popped by 2 twice: " + n(as_first) +
                             " first pops issued 2 cycles after their own push, the second 1 after it and the next "
-                            "push 10 after that; expected 99");
+                            "push 5 after that; expected 99");
 }
 
 }  // namespace

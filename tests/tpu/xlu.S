@@ -1,4 +1,4 @@
-# A push of two and its pop; eight pushes of two back to back and no pop; then one more push and two pops.
+# A push of two and its pop; eight pushes of two back to back and no pop; then one more push and two pops of the first tile's rest.
     .option norvc
     .text
     .globl main
