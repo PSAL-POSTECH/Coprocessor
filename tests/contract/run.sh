@@ -32,8 +32,8 @@ verdict() {
   missed=()
 }
 
-for name in unowned pair forty queue speculated waited asleep vstart frm status; do
-  options=(); [ $name = status ] && options=(-nostdlib -Wl,-N,-Ttext=0x80000000,--no-warn-rwx-segments)
+for name in unowned pair forty queue speculated waited asleep vstart frm status widens; do
+  options=(); [[ $name = status || $name = widens ]] && options=(-nostdlib -Wl,-N,-Ttext=0x80000000,--no-warn-rwx-segments)
   rv_program "$HERE/$name.S" "$BUILD/$name" "${options[@]}" || { echo "FAIL  $name.S does not build"; exit 2; }
 done
 MACHINE='vpu_num_lanes: 4\nvpu_spad_size_kb_per_lane: 128\nvpu_spad_base_vaddr: 0xD0000000\nvpu_vector_length_bits: 256\nisa: rv64gcv_zfh_zvfh_zvfbfmin_zvfofp8min\n'
@@ -252,6 +252,12 @@ ended 1
 part 1 " its accelerator model has not said its result is ready 100 cycles after its issue"
 part 0 "[model] issue use: "
 verdict "gem5 warns once of a result that is never ready"
+
+echo "-- slots of the core's units"
+log="$BUILD/widens.gem5.log"
+gem5_bare_run "$BUILD/m5out-widens" "$BUILD/libno_optional.so" "$BUILD/widens" --slots custom-2 > "$log" 2>&1; rc=$?
+ended 0
+verdict "gem5: an instruction that widens takes a slot for each of the two registers it writes"
 
 echo "-- processor state"
 for sim in spike qemu; do

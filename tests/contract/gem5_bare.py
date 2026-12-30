@@ -1,4 +1,5 @@
-# Test fixture: a bare-metal RISC-V machine in M mode, with one accelerator unit. Usage: gem5.opt gem5_bare.py --model M.so ELF
+# Test fixture: a bare-metal RISC-V machine in M mode, with one accelerator unit.
+# Usage: gem5.opt gem5_bare.py --model M.so [--slots INSN] ELF
 import argparse
 import sys
 
@@ -8,11 +9,15 @@ from m5.objects import *
 parser = argparse.ArgumentParser()
 parser.add_argument("binary")
 parser.add_argument("--model", required=True)
+parser.add_argument("--slots", metavar="INSN", nargs=1, default=[],
+                    help="the model's instruction that takes a slot of the SIMD unit for each register")
 args = parser.parse_args()
 
 
 class BareFUPool(MinorFUPool):
-    funcUnits = MinorDefaultFUPool.funcUnits + [MinorCoprocessorFU(coprocessorModel=args.model)]
+    funcUnits = MinorDefaultFUPool.funcUnits + [
+        MinorCoprocessorFU(coprocessorModel=args.model, coprocessorSlotInsns=args.slots,
+                           coprocessorSlotsPerRegister=[1] * len(args.slots))]
 
 
 system = System()

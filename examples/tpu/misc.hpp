@@ -1,5 +1,6 @@
 // A TPU's vector arithmetic and moves with no unit of their own: tpu_misc_issue_width of them a
-// cycle, each done tpu_misc_latency_cycles after its issue: the lane number, the bf16 pack and unpack,
+// cycle, each done tpu_misc_latency_cycles after its issue (the VALU slots a pack, an unpack, a
+// minimum or a maximum takes besides are the CPU's, gem5/machine.py): the lane number, the bf16 pack and unpack,
 // the E4M3B11 unpack, the f32 minimum and maximum that carry a NaN, and the DMA (dma.hpp), an
 // untimed side path whose time TOGSim counts. The encodings: custom-2 is lane number and compute,
 // custom-1 is DMA. pack is custom-2 sf.vc.v.vv funct6 10 (vd's vl words from vs2's vl elements then
