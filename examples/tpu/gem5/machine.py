@@ -12,7 +12,7 @@ from m5.objects import *
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
-from machine_description import agreed, machine_description, refuse
+from machine_description import agreed, has_extension, machine_description, refuse
 from vpu_config import split_pool, vliw_pool, vpu
 
 def arguments():
@@ -133,6 +133,7 @@ def machine(args, pool, scratchpad):
     system.cache_line_size = value("vpu_cache_line_bytes", "cache_line_size of the system")
     system.cpu = valid_cpu[args.cpu]()
     system.cpu.ArchISA.vlen = vlen
+    system.cpu.ArchISA.enable_Xwideregfile = has_extension(settings, "xwideregfile")
     for unit in system.cpu.executeFuncUnits.funcUnits:
         if isinstance(unit, MinorCoprocessorFU):
             unit.coprocessorModel = args.model

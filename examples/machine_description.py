@@ -46,6 +46,11 @@ def vlen_bits(settings, path, flag=None):
     return agreed(settings, path, "vpu_vector_length_bits", flag, 256)
 
 
+def has_extension(settings, name):
+    """Whether the description's isa, rv64<letters>_<name>_..., names the extension."""
+    return name in settings.get("isa", "").lower().split("_")[1:]
+
+
 def agreed(settings, path, key, flag, fallback):
     """The description's value of key as a number; a differing flag is refused. Without the key: the flag, else fallback."""
     if key in settings:
