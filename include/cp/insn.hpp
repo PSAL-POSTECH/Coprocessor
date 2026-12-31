@@ -22,9 +22,10 @@ struct Insn : cp_insn {
   Id id = 0;
 };
 
-inline uint32_t rd(const cp_insn &insn) { return (insn.bits >> 7) & 0x1f; }
-inline uint32_t rs1(const cp_insn &insn) { return (insn.bits >> 15) & 0x1f; }
-inline uint32_t rs2(const cp_insn &insn) { return (insn.bits >> 20) & 0x1f; }
+// A field that names a vector register has bits 7:5 of its number in the word in front.
+inline uint32_t rd(const cp_insn &insn) { return ((insn.bits >> 7) & 0x1f) | ((insn.wide >> 7) & 7) << 5; }
+inline uint32_t rs1(const cp_insn &insn) { return ((insn.bits >> 15) & 0x1f) | ((insn.wide >> 10) & 7) << 5; }
+inline uint32_t rs2(const cp_insn &insn) { return ((insn.bits >> 20) & 0x1f) | ((insn.wide >> 13) & 7) << 5; }
 inline uint32_t funct3(const cp_insn &insn) { return (insn.bits >> 12) & 0x7; }
 
 // Registers in one vector operand's group.

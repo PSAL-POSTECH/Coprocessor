@@ -172,12 +172,12 @@ for sim in spike gem5 qemu; do
 done
 run spike other_abi other_abi "" pair
 ended 1
-part 1 "libother_abi.so has ABI 15, Spike has 14"
+part 1 "libother_abi.so has ABI 16, Spike has 15"
 verdict "spike refuses a descriptor of another ABI version"
 
 run qemu other_abi other_abi "" pair
 ended 1
-part 1 "libother_abi.so has ABI 15, QEMU has 14"
+part 1 "libother_abi.so has ABI 16, QEMU has 15"
 verdict "qemu refuses a descriptor of another ABI version"
 
 run gem5 units reports "$BUILD/one_at_a_time.yml" pair --units 2

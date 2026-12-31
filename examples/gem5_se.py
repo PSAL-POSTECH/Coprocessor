@@ -7,7 +7,7 @@ import sys
 import m5
 from m5.objects import *
 
-from machine_description import agreed, machine_description, vlen_bits
+from machine_description import agreed, has_extension, machine_description, vlen_bits
 
 parser = argparse.ArgumentParser()
 parser.add_argument("binary")
@@ -47,6 +47,7 @@ system.mem_ranges = [AddrRange("512MB")]
 system.cpu = RiscvMinorCPU(executeFuncUnits=ExampleFUPool(),
                            vsetStallCycles=agreed(settings, args.config, "vpu_vset_stall_cycles", None, 0))
 system.cpu.ArchISA.vlen = vlen_bits(settings, args.config)
+system.cpu.ArchISA.enable_Xwideregfile = has_extension(settings, "xwideregfile")
 
 system.membus = SystemXBar()
 system.cpu.icache_port = system.membus.cpu_side_ports

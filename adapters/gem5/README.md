@@ -3,7 +3,7 @@
 This page shows how gem5 loads a model `.so` and drives its timing face. The
 code is not in this repository. It is on branch `vcix` of `PSAL-POSTECH/gem5`,
 on top of upstream gem5 `stable` (25.1.0.1, `f5c5a6e390`). The pinned release
-is `GEM5_RELEASE` in `setup/versions.env` (`cp-v0.5.4`). File paths below
+is `GEM5_RELEASE` in `setup/versions.env` (`cp-v0.6.1-vregs256`). File paths below
 under `src/` are in that gem5 tree.
 
 The branch carries no accelerator. It hands every custom-1 and custom-2
@@ -216,7 +216,7 @@ reads as in [the root README](../../README.md#the-machine-description)):
 
 ```
 src/cpu/minor/coprocessor_model.cc:139: fatal: fatal condition !descriptor occurred: .../libnull_descriptor.so: cp_get_descriptor() returned no descriptor
-src/cpu/minor/coprocessor_model.cc:140: fatal: fatal condition descriptor->abi_version != CP_ABI_VERSION occurred: .../libother_abi.so has ABI 15, gem5 has 14
+src/cpu/minor/coprocessor_model.cc:140: fatal: fatal condition descriptor->abi_version != CP_ABI_VERSION occurred: .../libother_abi.so has ABI 16, gem5 has 15
 ```
 
 A description whose top level is not a mapping stops in the config script:
@@ -237,7 +237,7 @@ gem5's. Build models hidden:
 
 **The header.** gem5 keeps a copy of the interface header at
 `src/cpu/minor/coprocessor.h`. It must stay byte-identical to
-`include/coprocessor.h` here. At `cp-v0.5.4` it is. No test compares the gem5
+`include/coprocessor.h` here. At `cp-v0.6.1-vregs256` it is. No test compares the gem5
 copy; the ABI version check at load is what catches a mismatch.
 
 <details><summary>Reproduce</summary>
