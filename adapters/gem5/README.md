@@ -216,7 +216,7 @@ reads as in [the root README](../../README.md#the-machine-description)):
 
 ```
 src/cpu/minor/coprocessor_model.cc:139: fatal: fatal condition !descriptor occurred: .../libnull_descriptor.so: cp_get_descriptor() returned no descriptor
-src/cpu/minor/coprocessor_model.cc:140: fatal: fatal condition descriptor->abi_version != CP_ABI_VERSION occurred: .../libother_abi.so has ABI 15, gem5 has 14
+src/cpu/minor/coprocessor_model.cc:140: fatal: fatal condition descriptor->abi_version != CP_ABI_VERSION occurred: .../libother_abi.so has ABI 16, gem5 has 15
 ```
 
 A description whose top level is not a mapping stops in the config script:

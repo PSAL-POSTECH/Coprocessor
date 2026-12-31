@@ -15,7 +15,7 @@ class ExecContext {
   uint32_t num_lanes() const;
   uint32_t vlen_bits() const;
 
-  // Register `reg` of lane `lane`; that lane's registers reg..31 follow it, vlen_bits / 8 bytes
+  // Register `reg` of lane `lane`; that lane's registers from there on follow it, vlen_bits / 8 bytes
   // apart, so a register group is one array of T. Lanes are not contiguous with each other.
   template <class T>
   const T *vreg(uint32_t lane, uint32_t reg) const;

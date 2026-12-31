@@ -107,7 +107,7 @@ coprocessor: no accelerator model is loaded; give its library with --extlib=<mod
 $ spike --extlib=build/libnull_descriptor.so ...
 coprocessor: .../libnull_descriptor.so: cp_get_descriptor() returned no descriptor
 $ spike --extlib=build/libother_abi.so ...
-coprocessor: .../libother_abi.so has ABI 15, Spike has 14
+coprocessor: .../libother_abi.so has ABI 16, Spike has 15
 ```
 
 Each exits with 1. `tests/contract/run.sh` ("model descriptor and instances")

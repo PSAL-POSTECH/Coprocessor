@@ -273,7 +273,7 @@ refuses a descriptor of another ABI version:
 
 ```
 $ build/timing_probe build/libother_abi.so 062541db 2
-.../libother_abi.so has ABI 15, the probe has 14
+.../libother_abi.so has ABI 16, the probe has 15
 ```
 
 ## The timing rules
@@ -707,7 +707,7 @@ Every tpu unit is written this way. The tpu units are described in
   on gem5; write `if (functional()) { ... }` around the values, never the
   timing. `ctx()` is Spike's registers and memory, and aborts the run on gem5.
 
-`cp::Insn` is the simulator's `cp_insn` (bits, `vl`, SEW, LMUL) with the
+`cp::Insn` is the simulator's `cp_insn` (bits, `vl`, SEW, LMUL, the word in front) with the
 `id` gem5 named it by ([`cp/insn.hpp`](include/cp/insn.hpp)).
 
 ### The three blocks
@@ -1296,7 +1296,7 @@ run it. The "Reproduce" sections above use them.
 
 ## Status
 
-- Interface: ABI version 14 (`CP_ABI_VERSION`). A simulator refuses a
+- Interface: ABI version 15 (`CP_ABI_VERSION`). A simulator refuses a
   model of another version. Each simulator carries a copy of
   `include/coprocessor.h` (Spike `riscv/coprocessor.h`, gem5
   `src/cpu/minor/coprocessor.h`) that must stay identical to this one;
