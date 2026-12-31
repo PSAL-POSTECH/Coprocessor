@@ -132,8 +132,8 @@ Each is required: a machine description that leaves one out is refused at `confi
 
 ## 2. Misc
 
-Instructions with no timing of their own: `vlane_idx`, `compute`, `pack`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum`,
-`maximum`, and the DMA's six (`dma_config_desc`, `dma_index_key`, `mvin`, `mvin2`, `mvin3`, `mvout`): 13 encodings
+Instructions with no timing of their own: `vlane_idx`, `compute`, `pack`, `pack_interleaved`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum`,
+`maximum`, and the DMA's six (`dma_config_desc`, `dma_index_key`, `mvin`, `mvin2`, `mvin3`, `mvout`): 15 encodings
 (`misc.hpp:34-46`). Each completes `tpu_misc_latency_cycles` after its issue. The DMA's time is not here: TOGSim counts it.
 
 ### Blocks
@@ -153,7 +153,8 @@ it waits in `waiting_` and completes at t + L. At 1, all W accepted in a cycle c
 instructions commit 1 cycle after their issue (`tests/tpu/run.sh:125-129`).
 
 - **Values** (`apply`, `misc.hpp:123-144`; only on the functional host): `vlane_idx` writes each element's lane number as
-  64 bits; `pack` rounds f32 to bf16 and packs two to a word; `unpack_lo` / `unpack_hi` widen them back; `unpack_b11` widens bytes read as E4M3B11FNUZ; `minimum` /
+  64 bits; `pack` rounds f32 to bf16 and packs two to a word; `pack_interleaved` puts `vs1`'s in the low
+  halves and `vs2`'s in the high ones; `unpack_lo` / `unpack_hi` widen them back; `unpack_b11` widens bytes read as E4M3B11FNUZ; `minimum` /
   `maximum` return a quiet NaN if either input is NaN and order -0 below +0; the DMA instructions go to `dma_`.
   `compute` and `dma_index_key` write nothing: `apply` has no case for them.
 - **Transfers without a scratchpad.** `mvin`, `mvin2`, `mvin3` and `mvout` on a machine with no
@@ -169,7 +170,7 @@ instructions commit 1 cycle after their issue (`tests/tpu/run.sh:125-129`).
   cycle, at most W Misc instructions issue a cycle: 2 with `tpu_misc_issue_width: 2`, 3 with `tpu_misc_issue_width: 3`
   (`tests/tpu/run.sh:164-183`).
 - **Latency.** `tpu_misc_latency_cycles` must be at least 1: `tpu_misc_latency_cycles: '0' is not a latency: at least 1`.
-- **VALU slots.** On gem5 a `pack`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum` or `maximum` also takes
+- **VALU slots.** On gem5 a `pack`, `pack_interleaved`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum` or `maximum` also takes
   `tpu_misc_valu_slots` VALU slots of the CPU for each register it writes, before its issue
   (`examples/tpu/gem5/machine.py`, `VALU_SLOTS`); the unit does not see them.
 - **Counter.** `MISC.instructions` has capacity W. Ten independent instructions are accepted two a cycle for five

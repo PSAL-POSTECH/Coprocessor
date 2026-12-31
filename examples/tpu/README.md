@@ -53,6 +53,7 @@ custom-2 (opcode 0x5B)
   sf.vc.v.i  0x0, 0, v1, 0        0x000030db   vlane_idx              Misc
   sf.vc.i    0x1, 0, 0, 4         0x0602305b   compute                Misc
   sf.vc.v.vv 0x2, v16, v8, v9     0x2884885b   pack                   Misc
+  sf.vc.v.vv 0x3, v16, v8, v9     0x2c84885b   pack_interleaved       Misc
   sf.vc.v.iv 0x2, v16, v8, 8      0x2884385b   unpack_lo (field 8)    Misc
   sf.vc.v.iv 0x2, v17, v8, 9      0x2884b8db   unpack_hi (field 9)    Misc
   sf.vc.v.iv 0x2, v16, v8, 10     0x2885385b   unpack_b11 (field 10)  Misc
@@ -205,7 +206,7 @@ keys are [below](#keys-read-from-the-machine-description).
 ## Misc: one-cycle instructions and the DMA
 
 `tpu::Misc` owns every instruction with no timing of its own: `vlane_idx`,
-`compute`, `pack`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum`, `maximum`, and the DMA's six.
+`compute`, `pack`, `pack_interleaved`, `unpack_lo`, `unpack_hi`, `unpack_b11`, `minimum`, `maximum`, and the DMA's six.
 `minimum` and `maximum` are the f32 least and greatest that carry a NaN, as the
 v6e's `vmin.f32` and `vmax.f32` (XLA's `minimum`, `maximum`) do in one
 instruction where RISC-V's `vfmin` and `vfmax` return the operand that is not a NaN. Its `insns()`
@@ -264,6 +265,9 @@ entry ([Statistics](#statistics-each-units-counters)).
 - `pack` (the v6e's `vpack.c.bf16`): `vd` gets `vl` 32-bit words. Their bf16
   halves are `vs2`'s `vl` singles, then `vs1`'s, rounded to nearest even;
   element `2w` goes in the low half of word `w` ([misc.hpp](misc.hpp)).
+- `pack_interleaved` (the v6e's `vpack.i.f32.bf16`): word `w` of `vd` is `vs1`'s
+  single `w` rounded to bf16 in its low half and `vs2`'s in its high half; with a
+  `vs1` of zeros, `vs2`'s singles rounded in place ([misc.hpp](misc.hpp)).
 - `unpack_lo` / `unpack_hi` (the v6e's `vunpack.c.l/h.bf16`): the other way.
   `vs2`'s `vl` words hold `2 vl` bf16; `vd` gets elements `0 .. vl-1` (lo) or
   `vl .. 2vl-1` (hi) as singles, widened exactly ([misc.hpp](misc.hpp)).
@@ -889,7 +893,7 @@ vpu_scalar_units                   scalar groups of the pool
 vpu_extra_int_units                IntAlu units last in the pool
 vpu_scalar_<fp|int|int_mul|int_div|pred|mem|misc>_latency_cycles   opLat of each scalar unit
 vpu_vector_<config|load_store>_latency_cycles                      opLat of the vector Config and LdStore units
-tpu_misc_valu_slots                slots of the vector ALU that a pack, unpack_lo, unpack_hi, unpack_b11, minimum or
+tpu_misc_valu_slots                slots of the vector ALU that a pack, pack_interleaved, unpack_lo, unpack_hi, unpack_b11, minimum or
                                    maximum takes for each register it writes (coprocessorSlotsPerRegister)
 tpu_sfu_push_valu_slots            those an sfu_push takes for each register it pushes
 split_pool:

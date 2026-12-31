@@ -4,7 +4,9 @@
 // the E4M3B11 unpack, the f32 minimum and maximum that carry a NaN, and the DMA (dma.hpp), an
 // untimed side path whose time TOGSim counts. The encodings: custom-2 is lane number and compute,
 // custom-1 is DMA. pack is custom-2 sf.vc.v.vv funct6 10 (vd's vl words from vs2's vl elements then
-// vs1's, each rounded to bf16, two to a word); unpack_lo / unpack_hi sf.vc.v.iv funct6 10 with the
+// vs1's, each rounded to bf16, two to a word); pack_interleaved sf.vc.v.vv funct6 11 (vd's word w
+// from vs1's element w, low, and vs2's, high, as the v6e's vpack.i: with a vs1 of zeros, vs2's f32
+// rounded to bf16 in place); unpack_lo / unpack_hi sf.vc.v.iv funct6 10 with the
 // field at 19:15 8 / 9 (vd's vl f32 from the first or the last vl of vs2's 2 * vl bf16); unpack_b11
 // the same with the field 10 (vd's vl f32 from vs2's first vl bytes, each an E4M3B11FNUZ, as the
 // v6e's vunpack.c.0.f8e4m3b11 widens 8-bit floats: XLA reads an E4M3FN through it, then corrects
@@ -47,6 +49,7 @@ class Misc : public cp::Unit {
   static constexpr cp::Encoding DMA_INDEX_KEY{0x1000302B, FUNCTION, "dma_index_key"};
   static constexpr cp::Encoding MVIN3{0x1C00302B, FUNCTION, "mvin3"};
   static constexpr cp::Encoding PACK{0x2800005B, FUNCTION, "pack"};
+  static constexpr cp::Encoding PACK_INTERLEAVED{0x2C00005B, FUNCTION, "pack_interleaved"};
   static constexpr cp::Encoding UNPACK_LO{0x2804305B, FIELD, "unpack_lo"};
   static constexpr cp::Encoding UNPACK_HI{0x2804B05B, FIELD, "unpack_hi"};
   static constexpr cp::Encoding UNPACK_B11{0x2805305B, FIELD, "unpack_b11"};
@@ -58,7 +61,7 @@ class Misc : public cp::Unit {
   Misc(cp::Model &model, const char *name) : cp::Unit(model, name) {
     for (const cp::Encoding *e :
          {&VLANE_IDX, &COMPUTE, &MVIN2, &MVIN, &MVOUT, &DMA_CONFIG_DESC, &DMA_INDEX_KEY, &MVIN3,
-          &PACK, &UNPACK_LO, &UNPACK_HI, &UNPACK_B11, &MINIMUM, &MAXIMUM}) {
+          &PACK, &PACK_INTERLEAVED, &UNPACK_LO, &UNPACK_HI, &UNPACK_B11, &MINIMUM, &MAXIMUM}) {
       register_insn(*e);
     }
   }
@@ -133,6 +136,8 @@ class Misc : public cp::Unit {
       vlane_idx(ctx, insn);
     } else if (is(insn, PACK)) {
       pack(ctx, insn);
+    } else if (is(insn, PACK_INTERLEAVED)) {
+      pack_interleaved(ctx, insn);
     } else if (is(insn, UNPACK_LO)) {
       unpack(ctx, insn, 0);
     } else if (is(insn, UNPACK_HI)) {
@@ -165,6 +170,19 @@ class Misc : public cp::Unit {
         const float a    = e < insn.vl ? hi[e] : lo[e - insn.vl];
         const float b    = e + 1 < insn.vl ? hi[e + 1] : lo[e + 1 - insn.vl];
         words[w]         = float_to_bf16(a) | (float_to_bf16(b) << 16);
+      }
+      std::copy(words.begin(), words.end(), ctx.vreg_mut<uint32_t>(lane, cp::rd(insn)));
+    }
+  }
+
+  // pack_interleaved: word w is vs1's element w rounded to bf16, low, and vs2's, high.
+  static void pack_interleaved(const cp::ExecContext &ctx, const Insn &insn) {
+    std::vector<uint32_t> words(insn.vl);
+    for (uint32_t lane = 0; lane < ctx.num_lanes(); lane++) {
+      const float *high = ctx.vreg<float>(lane, cp::rs2(insn));
+      const float *low  = ctx.vreg<float>(lane, cp::rs1(insn));
+      for (uint32_t w = 0; w < insn.vl; w++) {
+        words[w] = float_to_bf16(low[w]) | (float_to_bf16(high[w]) << 16);
       }
       std::copy(words.begin(), words.end(), ctx.vreg_mut<uint32_t>(lane, cp::rd(insn)));
     }
