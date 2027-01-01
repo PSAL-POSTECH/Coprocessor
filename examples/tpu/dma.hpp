@@ -8,6 +8,7 @@
 #define TPU_DMA_HPP
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -275,6 +276,14 @@ class Dma {
             t.element_size == 8);
   }
 
+  static std::vector<uint8_t> &scratch(int which, uint64_t bytes) {
+    static thread_local std::vector<uint8_t> buffers[2];
+    if (buffers[which].size() < bytes) {
+      buffers[which].resize(bytes);
+    }
+    return buffers[which];
+  }
+
   static constexpr uint64_t CHUNK = 4096;
 
   static void copy_bytes(const cp::ExecContext &ctx, uint64_t from, uint64_t to, uint64_t bytes) {
@@ -286,15 +295,22 @@ class Dma {
     }
   }
 
-  static void fill_elements(const cp::ExecContext &ctx, const Transfer &t, uint64_t to,
-                       uint64_t count) {
-    uint8_t buffer[CHUNK];
-    for (uint64_t at = 0; at < CHUNK; at += t.element_size) {
-      std::memcpy(buffer + at, &t.fill, t.element_size);
+  // `bytes` of the fill value, or as many as one write of `write_fill` takes, in a buffer.
+  static const uint8_t *fill_source(const Transfer &t, uint64_t bytes) {
+    const uint64_t n = std::min(CHUNK, bytes);
+    std::vector<uint8_t> &source = scratch(0, n);
+    std::memcpy(source.data(), &t.fill, t.element_size);
+    for (uint64_t done = t.element_size; done < n; done *= 2) {
+      std::memcpy(&source[done], source.data(), std::min(done, n - done));
     }
-    for (uint64_t done = 0, n; done < count * t.element_size; done += n) {
-      n = std::min(CHUNK, count * t.element_size - done);
-      ctx.write_mem(to + done, buffer, n);
+    return source.data();
+  }
+
+  static void write_fill(const cp::ExecContext &ctx, const uint8_t *source, uint64_t to,
+                         uint64_t bytes) {
+    for (uint64_t done = 0, n; done < bytes; done += n) {
+      n = std::min(CHUNK, bytes - done);
+      ctx.write_mem(to + done, source, n);
     }
   }
 
@@ -325,7 +341,8 @@ class Dma {
     if (from) {
       copy_bytes(ctx, from, to, count * t.element_size);
     } else {
-      fill_elements(ctx, t, to, count);
+      const uint64_t bytes = count * t.element_size;
+      write_fill(ctx, fill_source(t, bytes), to, bytes);
     }
     return true;
   }
@@ -353,119 +370,266 @@ class Dma {
     return true;
   }
 
-  // Whether a transfer is tiles, one per outer loop: a tile's lanes adjacent in memory (a lane's
-  // row is its elements along the last axis, each lane a scratchpad of its own), nothing to look
-  // at per element, and no two elements to one address.
-  static bool transposable(const Transfer &t, bool out) {
-    const uint64_t n = t.block_dim[3];
-    return !t.indirect && !t.masked && !t.memory_bytes && t.skip_axes == 0 &&
-           !(out && t.accumulate) && t.block_dim[0] == 1 && t.block_dim[1] == 1 &&
-           t.block_dim[2] == 1 && t.block_stride[3] == 1 && t.vlane_stride == 1 &&
-           t.mm_stride[t.split_axis] == 1 &&
-           (n == 1 || t.mm_stride[3] >= t.used_lanes) &&
-           (t.element_size == 1 || t.element_size == 2 || t.element_size == 4 ||
-            t.element_size == 8);
-  }
+  // A loop over a transfer's elements: how many, and how many bytes apart they lie in memory and in
+  // the scratchpad. The four axes of a lane's block, then its lanes.
+  struct Axis {
+    uint64_t count  = 1;
+    uint64_t memory = 0;
+    uint64_t spad   = 0;
+  };
+  static constexpr int LANES = 4, AXES = 5;
 
-  // The transfer's words as [w][lane] and [lane][w], each lane's row moved to or from `rows`.
-  template <class T>
-  static void transpose(uint8_t *to, const uint8_t *from, uint64_t n, uint64_t lanes,
-                        bool to_lanes) {
-    for (uint64_t lane = 0; lane < lanes; lane++) {
-      for (uint64_t w = 0; w < n; w++) {
-        T value;
-        const uint64_t at = w * lanes + lane;
-        const uint64_t row = lane * n + w;
-        std::memcpy(&value, from + (to_lanes ? at : row) * sizeof(T), sizeof(T));
-        std::memcpy(to + (to_lanes ? row : at) * sizeof(T), &value, sizeof(T));
+  // The elements of each axis from `low` up to `high`.
+  struct Box {
+    uint64_t low[AXES];
+    uint64_t high[AXES];
+  };
+
+  // Whether no two elements of the axes share an address, `stride` the side asked about: sorted by
+  // stride, each axis steps past all that the axes before it reach.
+  static bool distinct(const Axis *axes, uint64_t Axis::*stride, uint64_t element_size) {
+    std::array<Axis, AXES> sorted;
+    std::copy(axes, axes + AXES, sorted.begin());
+    std::sort(sorted.begin(), sorted.end(),
+              [&](const Axis &a, const Axis &b) { return a.*stride < b.*stride; });
+    uint64_t reach = element_size;
+    for (const Axis &axis : sorted) {
+      if (axis.count > 1) {
+        if (axis.*stride < reach) {
+          return false;
+        }
+        reach += (axis.count - 1) * (axis.*stride);
       }
-    }
-  }
-
-  static void transpose(const Transfer &t, uint8_t *to, const uint8_t *from, bool to_lanes) {
-    const uint64_t n = t.block_dim[3];
-    switch (t.element_size) {
-      case 1: transpose<uint8_t>(to, from, n, t.used_lanes, to_lanes); break;
-      case 2: transpose<uint16_t>(to, from, n, t.used_lanes, to_lanes); break;
-      case 4: transpose<uint32_t>(to, from, n, t.used_lanes, to_lanes); break;
-      default: transpose<uint64_t>(to, from, n, t.used_lanes, to_lanes); break;
-    }
-  }
-
-  static std::vector<uint8_t> &scratch(int which) {
-    static thread_local std::vector<uint8_t> buffers[2];
-    return buffers[which];
-  }
-
-  // An mvin of the tile of outer loop `outer`: memory read as [w][lane], each lane's row written to
-  // its scratchpad, the lanes past the tensor filled. False if it must go element by element
-  // (past the tensor or the scratchpad, or from address 0).
-  bool mvin_transpose(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer) const {
-    const uint64_t n = t.block_dim[3];
-    const uint64_t es = t.element_size;
-    const uint64_t used = t.used_lanes;
-    const uint64_t first = t.outer_stride * outer;
-    const uint64_t spad = t.scratchpad + t.spad_outer_stride * outer * es;
-    if (first + (used - 1) * t.lane_stride + (n - 1) * t.buffer_stride[3] >= t.elements ||
-        spad + (n - 1) * es >= spad_base_ + spad_lane_bytes_) {
-      return false;
-    }
-    const uint64_t base = dma_address(t, "mvin", first);
-    if (base == 0) {
-      return false;
-    }
-    std::vector<uint8_t> &columns = scratch(0);
-    std::vector<uint8_t> &rows = scratch(1);
-    columns.resize(n * used * es);
-    rows.resize(n * used * es);
-    if (n == 1 || t.mm_stride[3] == used) {
-      ctx.read_mem(base, columns.data(), n * used * es);
-    } else {
-      for (uint64_t w = 0; w < n; w++) {
-        ctx.read_mem(base + w * t.mm_stride[3] * es, &columns[w * used * es], used * es);
-      }
-    }
-    transpose(t, rows.data(), columns.data(), true);
-    for (uint64_t lane = 0; lane < used; lane++) {
-      ctx.write_mem(spad + lane * spad_lane_bytes_, &rows[lane * n * es], n * es);
-    }
-    for (uint64_t lane = used; lane < t.lanes; lane++) {
-      fill_elements(ctx, t, spad + lane * spad_lane_bytes_, n);
     }
     return true;
   }
 
-  // The same for an mvout: each used lane's row read from its scratchpad, memory written as
-  // [w][lane].
-  bool mvout_transpose(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer) const {
-    const uint64_t n = t.block_dim[3];
-    const uint64_t es = t.element_size;
-    const uint64_t used = t.used_lanes;
-    const uint64_t first = t.outer_stride * outer;
-    const uint64_t spad = t.scratchpad + t.spad_outer_stride * outer * es;
-    if (first + (used - 1) * t.lane_stride + (n - 1) * t.buffer_stride[3] >= t.elements ||
-        spad + (n - 1) * es >= spad_base_ + spad_lane_bytes_) {
-      return false;
-    }
-    const uint64_t base = dma_address(t, "mvout", first);
-    if (base == 0) {
-      return false;
-    }
-    std::vector<uint8_t> &columns = scratch(0);
-    std::vector<uint8_t> &rows = scratch(1);
-    columns.resize(n * used * es);
-    rows.resize(n * used * es);
-    for (uint64_t lane = 0; lane < used; lane++) {
-      ctx.read_mem(spad + lane * spad_lane_bytes_, &rows[lane * n * es], n * es);
-    }
-    transpose(t, columns.data(), rows.data(), false);
-    if (n == 1 || t.mm_stride[3] == used) {
-      ctx.write_mem(base, columns.data(), n * used * es);
-    } else {
-      for (uint64_t w = 0; w < n; w++) {
-        ctx.write_mem(base + w * t.mm_stride[3] * es, &columns[w * used * es], used * es);
+  // The axis whose elements lie one behind another on the side `stride`, or `none`.
+  static int adjacent(const Axis *axes, uint64_t Axis::*stride, uint64_t element_size, int none) {
+    for (int i = 0; i < AXES; i++) {
+      if (axes[i].count > 1 && axes[i].*stride == element_size) {
+        return i;
       }
     }
+    return none;
+  }
+
+  // visit(memory offset, scratchpad offset) at the first element of each run or plane of `box`:
+  // every combination of its axes but those of the set `still`, which stay at their first elements.
+  template <class Visit>
+  static void each(const Axis *axes, const Box &box, unsigned still, Visit visit) {
+    uint64_t at[AXES], memory = 0, spad = 0;
+    for (int i = 0; i < AXES; i++) {
+      if (box.low[i] >= box.high[i]) {
+        return;
+      }
+      at[i] = box.low[i];
+      memory += at[i] * axes[i].memory;
+      spad += at[i] * axes[i].spad;
+    }
+    for (int i = 0; i < AXES;) {
+      if (i == 0) {
+        visit(memory, spad);
+      }
+      if (still >> i & 1) {
+        i++;
+        continue;
+      }
+      if (++at[i] < box.high[i]) {
+        memory += axes[i].memory;
+        spad += axes[i].spad;
+        i = 0;
+        continue;
+      }
+      at[i] = box.low[i];
+      memory -= (box.high[i] - box.low[i] - 1) * axes[i].memory;
+      spad -= (box.high[i] - box.low[i] - 1) * axes[i].spad;
+      i++;
+    }
+  }
+
+  // Grows a run of `bytes` by every axis of `box` whose elements are such runs one behind another, in
+  // the scratchpad and, where `moved`, in memory too; the set of those axes.
+  static unsigned merge(const Axis *axes, const Box &box, bool moved, uint64_t &bytes) {
+    unsigned merged = 0;
+    for (int i = 0; i < AXES; i++) {
+      if (!(merged >> i & 1) && box.low[i] + 1 < box.high[i] && axes[i].spad == bytes &&
+          (!moved || axes[i].memory == bytes)) {
+        merged |= 1u << i;
+        bytes *= box.high[i] - box.low[i];
+        i = -1;
+      }
+    }
+    return merged;
+  }
+
+  // The fill value to every element of `box`, whose axes start at `spad` in the scratchpad.
+  static void fill_box(const cp::ExecContext &ctx, const Transfer &t, const Axis *axes,
+                       const Box &box, uint64_t spad) {
+    uint64_t bytes = t.element_size;
+    const unsigned merged = merge(axes, box, false, bytes);
+    const uint8_t *source = fill_source(t, bytes);
+    each(axes, box, merged,
+         [&](uint64_t, uint64_t to) { write_fill(ctx, source, spad + to, bytes); });
+  }
+
+  // `from`, rows of `columns` words, as `to`, columns of `rows` words, a square of words at a time.
+  template <class T>
+  static void transpose(uint8_t *to, const uint8_t *from, uint64_t rows, uint64_t columns) {
+    constexpr uint64_t SIDE = 16;
+    for (uint64_t top = 0; top < rows; top += SIDE) {
+      const uint64_t bottom = std::min(top + SIDE, rows);
+      for (uint64_t left = 0; left < columns; left += SIDE) {
+        const uint64_t right = std::min(left + SIDE, columns);
+        for (uint64_t c = left; c < right; c++) {
+          for (uint64_t r = top; r < bottom; r++) {
+            std::memcpy(to + (c * rows + r) * sizeof(T), from + (r * columns + c) * sizeof(T),
+                        sizeof(T));
+          }
+        }
+      }
+    }
+  }
+
+  static void transpose(uint64_t element_size, uint8_t *to, const uint8_t *from, uint64_t rows,
+                        uint64_t columns) {
+    switch (element_size) {
+      case 1: transpose<uint8_t>(to, from, rows, columns); break;
+      case 2: transpose<uint16_t>(to, from, rows, columns); break;
+      case 4: transpose<uint32_t>(to, from, rows, columns); break;
+      default: transpose<uint64_t>(to, from, rows, columns); break;
+    }
+  }
+
+  // `count` runs of `bytes` each, `stride` apart from `address` on, read to or written from `data`.
+  template <class Data, class Access>
+  static void runs(Data *data, uint64_t address, uint64_t count, uint64_t stride, uint64_t bytes,
+                   Access access) {
+    if (stride == bytes) {
+      access(address, data, count * bytes);
+      return;
+    }
+    for (uint64_t i = 0; i < count; i++) {
+      access(address + i * stride, data + i * bytes, bytes);
+    }
+  }
+
+  // Moves outer loop `outer`'s elements in runs, transposed between where the axes adjacent in memory
+  // and in the scratchpad differ, and fills an mvin's others in the lanes used. False, nothing moved,
+  // where they go one by one: indices, a window, an accumulation, a fault, two at one address.
+  bool move_block(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer, bool in) const {
+    const uint64_t es = t.element_size;
+    const uint64_t first = outer * t.used_lanes * t.vlane_stride;
+    if (t.indirect || t.memory_bytes || (!in && t.accumulate) ||
+        (es != 1 && es != 2 && es != 4 && es != 8) ||
+        first + t.used_lanes * t.vlane_stride > t.dim_size[t.split_axis]) {
+      return false;
+    }
+
+    Axis axes[AXES];
+    Box box, all;
+    bool whole = true;
+    uint64_t last = t.spad_outer_stride * outer;
+    for (int i = 0; i < AXES; i++) {
+      const int dim = i == LANES ? t.split_axis : i;
+      const uint64_t step = i == LANES ? t.vlane_stride : 1;
+      const uint64_t from = i == LANES ? first : 0;
+      axes[i].count = i == LANES ? t.used_lanes : t.block_dim[i];
+      axes[i].memory = t.mm_stride[dim] * step * es;
+      axes[i].spad = i == LANES ? spad_lane_bytes_ : t.block_stride[i] * es;
+      if (static_cast<int64_t>(axes[i].memory) < 0) {
+        return false;
+      }
+      if (i != LANES) {
+        last += (axes[i].count - 1) * t.block_stride[i];
+      }
+      all.low[i] = box.low[i] = 0;
+      all.high[i] = box.high[i] = axes[i].count;
+      if (!t.masked || (t.dim_low[dim] == 0 && t.dim_high[dim] >= t.dim_size[dim])) {
+        continue;
+      }
+      if (dim == t.split_axis && t.vlane_stride != 1) {
+        return false;
+      }
+      if (i == t.split_axis) {
+        continue;
+      }
+      box.low[i] = std::max(t.dim_low[dim], from) - from;
+      box.high[i] = std::min(std::max(t.dim_high[dim], from) - from, axes[i].count);
+      whole = false;
+      if (t.skip_axes >> dim & 1) {
+        all.low[i] = box.low[i];
+        all.high[i] = box.high[i];
+      }
+    }
+    uint64_t Axis::*const target = in ? &Axis::spad : &Axis::memory;
+    const uint64_t memory = t.memory + first * t.mm_stride[t.split_axis] * es;
+    const uint64_t spad = t.scratchpad + t.spad_outer_stride * outer * es;
+    if (memory == 0 || t.scratchpad + last * es >= spad_base_ + spad_lane_bytes_ ||
+        !distinct(axes, target, es)) {
+      return false;
+    }
+
+    const int none = AXES;
+    const int across = adjacent(axes, &Axis::memory, es, none);
+    const int along = adjacent(axes, &Axis::spad, es, none);
+    const auto read = [&](uint64_t at, uint8_t *data, uint64_t n) { ctx.read_mem(at, data, n); };
+    const auto write = [&](uint64_t at, const uint8_t *data, uint64_t n) {
+      ctx.write_mem(at, data, n);
+    };
+
+    if (in && !whole) {
+      fill_box(ctx, t, axes, all, spad);
+    }
+    uint64_t bytes = es;
+    if (const unsigned merged = merge(axes, box, true, bytes)) {
+      each(axes, box, merged, [&](uint64_t m, uint64_t s) {
+        copy_bytes(ctx, in ? memory + m : spad + s, in ? spad + s : memory + m, bytes);
+      });
+      return true;
+    }
+
+    const uint64_t columns = across == none ? 1 : box.high[across] - box.low[across];
+    const uint64_t rows = along == none ? 1 : box.high[along] - box.low[along];
+    const uint64_t row_memory = along == none ? 0 : axes[along].memory;
+    const uint64_t column_spad = across == none ? 0 : axes[across].spad;
+    each(axes, box, 1u << across | 1u << along, [&](uint64_t m, uint64_t s) {
+      uint8_t *by_row = scratch(0, rows * columns * es).data();
+      uint8_t *by_column = scratch(1, rows * columns * es).data();
+      if (in) {
+        runs(by_row, memory + m, rows, row_memory, columns * es, read);
+        transpose(es, by_column, by_row, rows, columns);
+        runs(by_column, spad + s, columns, column_spad, rows * es, write);
+      } else {
+        runs(by_column, spad + s, columns, column_spad, rows * es, read);
+        transpose(es, by_row, by_column, columns, rows);
+        runs(by_row, memory + m, rows, row_memory, columns * es, write);
+      }
+    });
+    return true;
+  }
+
+  // Fills the lanes past the tensor in outer loop `outer` of an mvin, whatever the others take.
+  // False, with nothing written, if they must go element by element: past the scratchpad.
+  bool fill_idle_lanes(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer) const {
+    const uint64_t es = t.element_size;
+    Axis axes[AXES];
+    Box idle;
+    uint64_t last = t.spad_outer_stride * outer;
+    for (int i = 0; i < LANES; i++) {
+      axes[i] = {t.block_dim[i], 0, t.block_stride[i] * es};
+      idle.low[i] = 0;
+      idle.high[i] = t.block_dim[i];
+      last += (t.block_dim[i] - 1) * t.block_stride[i];
+    }
+    axes[LANES] = {t.lanes, 0, spad_lane_bytes_};
+    idle.low[LANES] = t.used_lanes;
+    idle.high[LANES] = t.lanes;
+    if ((es != 1 && es != 2 && es != 4 && es != 8) ||
+        t.scratchpad + last * es >= spad_base_ + spad_lane_bytes_) {
+      return false;
+    }
+    fill_box(ctx, t, axes, idle, t.scratchpad + t.spad_outer_stride * outer * es);
     return true;
   }
 
@@ -501,25 +665,32 @@ class Dma {
     store<T>(ctx, to, used ? load<T>(ctx, from) : static_cast<T>(fill));
   }
 
-  // The loops of an mvin, outer to w: the tile of an outer loop and the row of an h are tried as
-  // one block before their elements; `progress_->done` is the element a trap stops at.
+  // The loops of an mvin, outer to w: an outer loop and the row of an h are tried as one block
+  // before their elements; `progress_->done` is the element a trap stops at.
   std::string mvin(const cp::ExecContext &ctx, const Insn &insn) {
     uint64_t start;
     const Transfer &t = begin(ctx, insn, "mvin", true, start);
     const uint64_t *block = t.block_dim;
+    const uint64_t lane_elements = block[0] * block[1] * block[2] * block[3];
     const bool by_runs = contiguous(t);
-    const bool by_tiles = transposable(t, false);
     uint64_t resume[6];
     resume_point(t, t.lanes, start, resume);
     uint64_t element = start;
     for (uint64_t outer = std::exchange(resume[5], 0); outer < t.outer_loops; outer++) {
       progress_->done = element;
-      if (by_tiles && !(resume[4] | resume[3] | resume[2] | resume[1] | resume[0]) &&
-          mvin_transpose(ctx, t, outer)) {
-        element += t.lanes * block[3];
-        continue;
+      uint64_t lane = std::exchange(resume[4], 0);
+      if (!(lane | resume[3] | resume[2] | resume[1] | resume[0]) &&
+          move_block(ctx, t, outer, true)) {
+        lane = t.used_lanes;
+        element += lane * lane_elements;
       }
-      for (uint64_t lane = std::exchange(resume[4], 0); lane < t.lanes; lane++) {
+      for (; lane < t.lanes; lane++) {
+        progress_->done = element;
+        if (lane == t.used_lanes && !(resume[3] | resume[2] | resume[1] | resume[0]) &&
+            fill_idle_lanes(ctx, t, outer)) {
+          element += (t.lanes - lane) * lane_elements;
+          break;
+        }
         const uint64_t lane_position = outer * t.outer_stride + lane * t.lane_stride;
         uint64_t first[4];
         locate(t, lane_position, first);
@@ -594,15 +765,14 @@ class Dma {
     const Transfer &t = begin(ctx, insn, "mvout", false, start);
     const uint64_t *block = t.block_dim;
     const bool by_runs = contiguous(t) && !t.accumulate;
-    const bool by_tiles = transposable(t, true);
     uint64_t resume[6];
     resume_point(t, t.used_lanes, start, resume);
     uint64_t element = start;
     for (uint64_t outer = std::exchange(resume[5], 0); outer < t.outer_loops; outer++) {
       progress_->done = element;
-      if (by_tiles && !(resume[4] | resume[3] | resume[2] | resume[1] | resume[0]) &&
-          mvout_transpose(ctx, t, outer)) {
-        element += t.used_lanes * block[3];
+      if (!(resume[4] | resume[3] | resume[2] | resume[1] | resume[0]) &&
+          move_block(ctx, t, outer, false)) {
+        element += t.used_lanes * block[0] * block[1] * block[2] * block[3];
         continue;
       }
       for (uint64_t lane = std::exchange(resume[4], 0); lane < t.used_lanes; lane++) {

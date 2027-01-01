@@ -199,14 +199,19 @@ per lane. It has no clock; Misc calls it from `cycle()` on the functional host (
 - **`mvout`** writes memory. An element with no address, or outside the memory window, is not written; an accumulating
   `mvout` adds to what memory holds, in float for the float flag, NaN taken from the scratchpad side first
   (`dma.hpp:592-666`).
-- **Runs and tiles.** A transfer contiguous along its last axis in memory and in the scratchpad, with no indirection,
-  mask or memory window, moves each run with a few `read_mem` / `write_mem` calls (`contiguous`, `mvin_contiguous`, `mvout_contiguous`,
-  `dma.hpp:270-355`); an accumulating `mvout` does not. A transfer whose lanes are adjacent in memory (`transposable`,
-  `dma.hpp`) is one tile per outer loop: memory read or written as [w][lane] and each used lane's scratchpad row with one
-  call, the lanes past the tensor filled (`mvin_transpose`, `mvout_transpose`, `dma.hpp:402-463`). A run that leaves its row, the
-  tensor or the scratchpad, starts at address 0, or a tile that reaches past the tensor or the scratchpad or starts at address 0,
-  goes element by element, so a fault or an overflow names the same element as before. A run or tile that traps is
-  moved again from its first element.
+- **Blocks and runs.** The elements of an outer loop are moved in one piece (`move_block`): runs along the axis whose
+  elements are adjacent in memory (a lane's axis, or the lanes), and runs along the one adjacent in the scratchpad,
+  each run one `read_mem` or `write_mem` (4096 bytes at most), grown by every axis that lies behind it in both, the
+  plane of the two transposed between when they differ, for every other axis in turn. Under a mask, an `mvin` fills
+  the block (along a skipped axis only inside its bounds) and then moves the part inside the mask's box; an `mvout`
+  moves that part alone. Indices, a memory window, an accumulating `mvout`, a block past the split axis or the
+  scratchpad, one at address 0, and one with two elements at the same address are not moved so: what is contiguous
+  along the last axis then goes run by run (`contiguous`, `mvin_contiguous`, `mvout_contiguous`), the rest element by
+  element, so a fault or an overflow names the same element. A block or run that traps is moved again from its first
+  element.
+- **Fills.** What an `mvin` fills is written in runs of the scratchpad, each grown by every axis that lies behind it
+  (`fill_box`), 4096 bytes a `write_mem` from one buffer: the part of a block outside a mask's box (`move_block`), and
+  the lanes past the tensor, however the other lanes are moved (`fill_idle_lanes`).
 - **Scratchpad range.** A transfer whose lane-relative scratchpad address reaches `vpu_spad_base_vaddr +
   vpu_spad_size_kb_per_lane * 1024` returns the overflow why and ends (`dma.hpp:563`, `644`).
 - **Descriptor faults.** A descriptor that splits axis 4 or more, has an element size or lane stride of 0, a dimension
