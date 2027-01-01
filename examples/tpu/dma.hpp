@@ -276,6 +276,14 @@ class Dma {
             t.element_size == 8);
   }
 
+  static std::vector<uint8_t> &scratch(int which, uint64_t bytes) {
+    static thread_local std::vector<uint8_t> buffers[2];
+    if (buffers[which].size() < bytes) {
+      buffers[which].resize(bytes);
+    }
+    return buffers[which];
+  }
+
   static constexpr uint64_t CHUNK = 4096;
 
   static void copy_bytes(const cp::ExecContext &ctx, uint64_t from, uint64_t to, uint64_t bytes) {
@@ -287,15 +295,22 @@ class Dma {
     }
   }
 
-  static void fill_elements(const cp::ExecContext &ctx, const Transfer &t, uint64_t to,
-                       uint64_t count) {
-    uint8_t buffer[CHUNK];
-    for (uint64_t at = 0; at < CHUNK; at += t.element_size) {
-      std::memcpy(buffer + at, &t.fill, t.element_size);
+  // `bytes` of the fill value, or as many as one write of `write_fill` takes, in a buffer.
+  static const uint8_t *fill_source(const Transfer &t, uint64_t bytes) {
+    const uint64_t n = std::min(CHUNK, bytes);
+    std::vector<uint8_t> &source = scratch(0, n);
+    std::memcpy(source.data(), &t.fill, t.element_size);
+    for (uint64_t done = t.element_size; done < n; done *= 2) {
+      std::memcpy(&source[done], source.data(), std::min(done, n - done));
     }
-    for (uint64_t done = 0, n; done < count * t.element_size; done += n) {
-      n = std::min(CHUNK, count * t.element_size - done);
-      ctx.write_mem(to + done, buffer, n);
+    return source.data();
+  }
+
+  static void write_fill(const cp::ExecContext &ctx, const uint8_t *source, uint64_t to,
+                         uint64_t bytes) {
+    for (uint64_t done = 0, n; done < bytes; done += n) {
+      n = std::min(CHUNK, bytes - done);
+      ctx.write_mem(to + done, source, n);
     }
   }
 
@@ -326,7 +341,8 @@ class Dma {
     if (from) {
       copy_bytes(ctx, from, to, count * t.element_size);
     } else {
-      fill_elements(ctx, t, to, count);
+      const uint64_t bytes = count * t.element_size;
+      write_fill(ctx, fill_source(t, bytes), to, bytes);
     }
     return true;
   }
@@ -399,9 +415,9 @@ class Dma {
   }
 
   // visit(memory offset, scratchpad offset) at the first element of each run or plane of `box`:
-  // every combination of its axes but `a` and `b`, which stay at their first elements.
+  // every combination of its axes but those of the set `still`, which stay at their first elements.
   template <class Visit>
-  static void each(const Axis *axes, const Box &box, int a, int b, Visit visit) {
+  static void each(const Axis *axes, const Box &box, unsigned still, Visit visit) {
     uint64_t at[AXES], memory = 0, spad = 0;
     for (int i = 0; i < AXES; i++) {
       if (box.low[i] >= box.high[i]) {
@@ -415,7 +431,7 @@ class Dma {
       if (i == 0) {
         visit(memory, spad);
       }
-      if (i == a || i == b) {
+      if (still >> i & 1) {
         i++;
         continue;
       }
@@ -430,6 +446,31 @@ class Dma {
       spad -= (box.high[i] - box.low[i] - 1) * axes[i].spad;
       i++;
     }
+  }
+
+  // Grows a run of `bytes` by every axis of `box` whose elements are such runs one behind another, in
+  // the scratchpad and, where `moved`, in memory too; the set of those axes.
+  static unsigned merge(const Axis *axes, const Box &box, bool moved, uint64_t &bytes) {
+    unsigned merged = 0;
+    for (int i = 0; i < AXES; i++) {
+      if (!(merged >> i & 1) && box.low[i] + 1 < box.high[i] && axes[i].spad == bytes &&
+          (!moved || axes[i].memory == bytes)) {
+        merged |= 1u << i;
+        bytes *= box.high[i] - box.low[i];
+        i = -1;
+      }
+    }
+    return merged;
+  }
+
+  // The fill value to every element of `box`, whose axes start at `spad` in the scratchpad.
+  static void fill_box(const cp::ExecContext &ctx, const Transfer &t, const Axis *axes,
+                       const Box &box, uint64_t spad) {
+    uint64_t bytes = t.element_size;
+    const unsigned merged = merge(axes, box, false, bytes);
+    const uint8_t *source = fill_source(t, bytes);
+    each(axes, box, merged,
+         [&](uint64_t, uint64_t to) { write_fill(ctx, source, spad + to, bytes); });
   }
 
   // `from`, rows of `columns` words, as `to`, columns of `rows` words, a square of words at a time.
@@ -460,14 +501,6 @@ class Dma {
     }
   }
 
-  static std::vector<uint8_t> &scratch(int which, uint64_t bytes) {
-    static thread_local std::vector<uint8_t> buffers[2];
-    if (buffers[which].size() < bytes) {
-      buffers[which].resize(bytes);
-    }
-    return buffers[which];
-  }
-
   // `count` runs of `bytes` each, `stride` apart from `address` on, read to or written from `data`.
   template <class Data, class Access>
   static void runs(Data *data, uint64_t address, uint64_t count, uint64_t stride, uint64_t bytes,
@@ -481,9 +514,9 @@ class Dma {
     }
   }
 
-  // Moves the elements of outer loop `outer` in runs, transposed between where the axes adjacent in
-  // memory and in the scratchpad differ, and fills an mvin's others. False, with nothing moved, where
-  // elements go one by one: indices, a window, an accumulation, a fault, two at one address.
+  // Moves outer loop `outer`'s elements in runs, transposed between where the axes adjacent in memory
+  // and in the scratchpad differ, and fills an mvin's others in the lanes used. False, nothing moved,
+  // where they go one by one: indices, a window, an accumulation, a fault, two at one address.
   bool move_block(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer, bool in) const {
     const uint64_t es = t.element_size;
     const uint64_t first = outer * t.used_lanes * t.vlane_stride;
@@ -545,41 +578,22 @@ class Dma {
       ctx.write_mem(at, data, n);
     };
 
-    if (in && (!whole || t.used_lanes < t.lanes)) {
-      const uint64_t length = along == none ? 1 : axes[along].count;
-      std::vector<uint8_t> &row = scratch(0, length * es);
-      for (uint64_t at = 0; at < length * es; at += es) {
-        std::memcpy(&row[at], &t.fill, es);
-      }
-      const auto fill = [&](const Box &part) {
-        const uint64_t n = along == none ? 1 : part.high[along] - part.low[along];
-        each(axes, part, along, along,
-             [&](uint64_t, uint64_t to) { ctx.write_mem(spad + to, row.data(), n * es); });
-      };
-      if (!whole) {
-        fill(all);
-      }
-      Box past;
-      for (int i = 0; i < LANES; i++) {
-        past.low[i] = 0;
-        past.high[i] = axes[i].count;
-      }
-      past.low[LANES] = t.used_lanes;
-      past.high[LANES] = t.lanes;
-      fill(past);
+    if (in && !whole) {
+      fill_box(ctx, t, axes, all, spad);
+    }
+    uint64_t bytes = es;
+    if (const unsigned merged = merge(axes, box, true, bytes)) {
+      each(axes, box, merged, [&](uint64_t m, uint64_t s) {
+        copy_bytes(ctx, in ? memory + m : spad + s, in ? spad + s : memory + m, bytes);
+      });
+      return true;
     }
 
     const uint64_t columns = across == none ? 1 : box.high[across] - box.low[across];
     const uint64_t rows = along == none ? 1 : box.high[along] - box.low[along];
-    if (across == along && across != none) {
-      each(axes, box, across, across, [&](uint64_t m, uint64_t s) {
-        copy_bytes(ctx, in ? memory + m : spad + s, in ? spad + s : memory + m, columns * es);
-      });
-      return true;
-    }
     const uint64_t row_memory = along == none ? 0 : axes[along].memory;
     const uint64_t column_spad = across == none ? 0 : axes[across].spad;
-    each(axes, box, across, along, [&](uint64_t m, uint64_t s) {
+    each(axes, box, 1u << across | 1u << along, [&](uint64_t m, uint64_t s) {
       uint8_t *by_row = scratch(0, rows * columns * es).data();
       uint8_t *by_column = scratch(1, rows * columns * es).data();
       if (in) {
@@ -592,6 +606,30 @@ class Dma {
         runs(by_row, memory + m, rows, row_memory, columns * es, write);
       }
     });
+    return true;
+  }
+
+  // Fills the lanes past the tensor in outer loop `outer` of an mvin, whatever the others take.
+  // False, with nothing written, if they must go element by element: past the scratchpad.
+  bool fill_idle_lanes(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer) const {
+    const uint64_t es = t.element_size;
+    Axis axes[AXES];
+    Box idle;
+    uint64_t last = t.spad_outer_stride * outer;
+    for (int i = 0; i < LANES; i++) {
+      axes[i] = {t.block_dim[i], 0, t.block_stride[i] * es};
+      idle.low[i] = 0;
+      idle.high[i] = t.block_dim[i];
+      last += (t.block_dim[i] - 1) * t.block_stride[i];
+    }
+    axes[LANES] = {t.lanes, 0, spad_lane_bytes_};
+    idle.low[LANES] = t.used_lanes;
+    idle.high[LANES] = t.lanes;
+    if ((es != 1 && es != 2 && es != 4 && es != 8) ||
+        t.scratchpad + last * es >= spad_base_ + spad_lane_bytes_) {
+      return false;
+    }
+    fill_box(ctx, t, axes, idle, t.scratchpad + t.spad_outer_stride * outer * es);
     return true;
   }
 
@@ -633,18 +671,26 @@ class Dma {
     uint64_t start;
     const Transfer &t = begin(ctx, insn, "mvin", true, start);
     const uint64_t *block = t.block_dim;
+    const uint64_t lane_elements = block[0] * block[1] * block[2] * block[3];
     const bool by_runs = contiguous(t);
     uint64_t resume[6];
     resume_point(t, t.lanes, start, resume);
     uint64_t element = start;
     for (uint64_t outer = std::exchange(resume[5], 0); outer < t.outer_loops; outer++) {
       progress_->done = element;
-      if (!(resume[4] | resume[3] | resume[2] | resume[1] | resume[0]) &&
+      uint64_t lane = std::exchange(resume[4], 0);
+      if (!(lane | resume[3] | resume[2] | resume[1] | resume[0]) &&
           move_block(ctx, t, outer, true)) {
-        element += t.lanes * block[0] * block[1] * block[2] * block[3];
-        continue;
+        lane = t.used_lanes;
+        element += lane * lane_elements;
       }
-      for (uint64_t lane = std::exchange(resume[4], 0); lane < t.lanes; lane++) {
+      for (; lane < t.lanes; lane++) {
+        progress_->done = element;
+        if (lane == t.used_lanes && !(resume[3] | resume[2] | resume[1] | resume[0]) &&
+            fill_idle_lanes(ctx, t, outer)) {
+          element += (t.lanes - lane) * lane_elements;
+          break;
+        }
         const uint64_t lane_position = outer * t.outer_stride + lane * t.lane_stride;
         uint64_t first[4];
         locate(t, lane_position, first);
