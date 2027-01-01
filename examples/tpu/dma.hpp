@@ -323,19 +323,17 @@ class Dma {
       return false;
     }
     uint64_t from = 0;
-    if (lane < t.used_lanes) {
-      if (position >= t.buffer_size || position + count > t.buffer_size) {
+    if (position >= t.buffer_size || position + count > t.buffer_size) {
+      return false;
+    }
+    if (position < t.elements) {
+      if (position % t.dim_size[3] + count > t.dim_size[3]) {
         return false;
       }
-      if (position < t.elements) {
-        if (position % t.dim_size[3] + count > t.dim_size[3]) {
-          return false;
-        }
-        from = dma_address(t, "mvin", position);
-      }
+      from = dma_address(t, "mvin", position);
     }
     const uint64_t to = t.scratchpad + spad_index * t.element_size + lane * spad_lane_bytes_;
-    if (lane < t.used_lanes && position < t.elements && from == 0) {
+    if (position < t.elements && from == 0) {
       return false;
     }
     if (from) {
@@ -448,8 +446,8 @@ class Dma {
     }
   }
 
-  // Grows a run of `bytes` by every axis of `box` whose elements are such runs one behind another, in
-  // the scratchpad and, where `moved`, in memory too; the set of those axes.
+  // Grows a run of `bytes` by every axis of `box` whose elements are such runs one behind another,
+  // in the scratchpad and, where `moved`, in memory too; the set of those axes.
   static unsigned merge(const Axis *axes, const Box &box, bool moved, uint64_t &bytes) {
     unsigned merged = 0;
     for (int i = 0; i < AXES; i++) {
@@ -514,8 +512,8 @@ class Dma {
     }
   }
 
-  // Moves outer loop `outer`'s elements in runs, transposed between where the axes adjacent in memory
-  // and in the scratchpad differ, and fills an mvin's others in the lanes used. False, nothing moved,
+  // Moves outer loop `outer`'s elements in runs, transposed between where the axes adjacent in
+  // memory and in the scratchpad differ, and fills an mvin's others. False, with nothing moved,
   // where they go one by one: indices, a window, an accumulation, a fault, two at one address.
   bool move_block(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer, bool in) const {
     const uint64_t es = t.element_size;
@@ -609,34 +607,10 @@ class Dma {
     return true;
   }
 
-  // Fills the lanes past the tensor in outer loop `outer` of an mvin, whatever the others take.
-  // False, with nothing written, if they must go element by element: past the scratchpad.
-  bool fill_idle_lanes(const cp::ExecContext &ctx, const Transfer &t, uint64_t outer) const {
-    const uint64_t es = t.element_size;
-    Axis axes[AXES];
-    Box idle;
-    uint64_t last = t.spad_outer_stride * outer;
-    for (int i = 0; i < LANES; i++) {
-      axes[i] = {t.block_dim[i], 0, t.block_stride[i] * es};
-      idle.low[i] = 0;
-      idle.high[i] = t.block_dim[i];
-      last += (t.block_dim[i] - 1) * t.block_stride[i];
-    }
-    axes[LANES] = {t.lanes, 0, spad_lane_bytes_};
-    idle.low[LANES] = t.used_lanes;
-    idle.high[LANES] = t.lanes;
-    if ((es != 1 && es != 2 && es != 4 && es != 8) ||
-        t.scratchpad + last * es >= spad_base_ + spad_lane_bytes_) {
-      return false;
-    }
-    fill_box(ctx, t, axes, idle, t.scratchpad + t.spad_outer_stride * outer * es);
-    return true;
-  }
-
   // The loop variables (w, h, c, n, lane, outer, the fastest first) an element index stands at.
-  static void resume_point(const Transfer &t, uint64_t lanes, uint64_t element, uint64_t at[6]) {
+  static void resume_point(const Transfer &t, uint64_t element, uint64_t at[6]) {
     const uint64_t bound[5] = {t.block_dim[3], t.block_dim[2], t.block_dim[1], t.block_dim[0],
-                               lanes};
+                               t.used_lanes};
     for (int k = 0; k < 5; k++) {
       at[k] = element % bound[k];
       element /= bound[k];
@@ -665,32 +639,24 @@ class Dma {
     store<T>(ctx, to, used ? load<T>(ctx, from) : static_cast<T>(fill));
   }
 
-  // The loops of an mvin, outer to w: an outer loop and the row of an h are tried as one block
-  // before their elements; `progress_->done` is the element a trap stops at.
+  // The loops of an mvin over the used lanes, outer to w: an outer loop and the row of an h are
+  // tried as one block before their elements; `progress_->done` is the element a trap stops at.
   std::string mvin(const cp::ExecContext &ctx, const Insn &insn) {
     uint64_t start;
     const Transfer &t = begin(ctx, insn, "mvin", true, start);
     const uint64_t *block = t.block_dim;
-    const uint64_t lane_elements = block[0] * block[1] * block[2] * block[3];
     const bool by_runs = contiguous(t);
     uint64_t resume[6];
-    resume_point(t, t.lanes, start, resume);
+    resume_point(t, start, resume);
     uint64_t element = start;
     for (uint64_t outer = std::exchange(resume[5], 0); outer < t.outer_loops; outer++) {
       progress_->done = element;
-      uint64_t lane = std::exchange(resume[4], 0);
-      if (!(lane | resume[3] | resume[2] | resume[1] | resume[0]) &&
+      if (!(resume[4] | resume[3] | resume[2] | resume[1] | resume[0]) &&
           move_block(ctx, t, outer, true)) {
-        lane = t.used_lanes;
-        element += lane * lane_elements;
+        element += t.used_lanes * block[0] * block[1] * block[2] * block[3];
+        continue;
       }
-      for (; lane < t.lanes; lane++) {
-        progress_->done = element;
-        if (lane == t.used_lanes && !(resume[3] | resume[2] | resume[1] | resume[0]) &&
-            fill_idle_lanes(ctx, t, outer)) {
-          element += (t.lanes - lane) * lane_elements;
-          break;
-        }
+      for (uint64_t lane = std::exchange(resume[4], 0); lane < t.used_lanes; lane++) {
         const uint64_t lane_position = outer * t.outer_stride + lane * t.lane_stride;
         uint64_t first[4];
         locate(t, lane_position, first);
@@ -714,21 +680,17 @@ class Dma {
                 progress_->done = element;
                 const uint64_t position = row_position + w * t.buffer_stride[3];
                 const uint64_t spad_index = row_spad + w * t.block_stride[3];
-                bool used = lane < t.used_lanes;
                 const uint64_t to =
                     t.scratchpad + spad_index * t.element_size + lane * spad_lane_bytes_;
-                uint64_t from = 0;
-                if (used) {
-                  uint64_t axis[4] = {first[0] + n, first[1] + c, first[2] + h, first[3] + w};
-                  if (!exact) {
-                    locate(t, position, axis);
-                  }
-                  from = dma_address(t, "mvin", position, axis);
+                uint64_t axis[4] = {first[0] + n, first[1] + c, first[2] + h, first[3] + w};
+                if (!exact) {
+                  locate(t, position, axis);
                 }
+                uint64_t from = dma_address(t, "mvin", position, axis);
                 if (from == SKIP) {
                   continue;
                 }
-                used = used && from != 0;
+                bool used = from != 0;
                 if (t.scratchpad + spad_index * t.element_size >= spad_base_ + spad_lane_bytes_) {
                   finish();
                   return overflow("MVIN", to);
@@ -759,14 +721,14 @@ class Dma {
     return "";
   }
 
-  // The same for an mvout, over the used lanes only.
+  // The same for an mvout.
   std::string mvout(const cp::ExecContext &ctx, const Insn &insn) {
     uint64_t start;
     const Transfer &t = begin(ctx, insn, "mvout", false, start);
     const uint64_t *block = t.block_dim;
     const bool by_runs = contiguous(t) && !t.accumulate;
     uint64_t resume[6];
-    resume_point(t, t.used_lanes, start, resume);
+    resume_point(t, start, resume);
     uint64_t element = start;
     for (uint64_t outer = std::exchange(resume[5], 0); outer < t.outer_loops; outer++) {
       progress_->done = element;

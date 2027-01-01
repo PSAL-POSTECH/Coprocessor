@@ -194,8 +194,9 @@ per lane. It has no clock; Misc calls it from `cycle()` on the functional host (
   variables (located again only when a lane's block runs past an axis). There is no table of one address per element.
   A position past the tensor and inside the buffer's
   rounding has address 0 and is not moved; one past the buffer faults.
-- **`mvin`** writes the lane scratchpads. A lane beyond the used lanes, a masked-out element, or an address outside the
-  memory window writes the fill value; an element on a skipped axis is not written (`dma.hpp:506-590`).
+- **`mvin`** writes the scratchpads of the lanes the tensor has elements in; the others keep what they hold. A masked-out
+  element, or an address outside the memory window writes the fill value; an element on a skipped axis is not written
+  (`dma.hpp:506-590`).
 - **`mvout`** writes memory. An element with no address, or outside the memory window, is not written; an accumulating
   `mvout` adds to what memory holds, in float for the float flag, NaN taken from the scratchpad side first
   (`dma.hpp:592-666`).
@@ -209,9 +210,8 @@ per lane. It has no clock; Misc calls it from `cycle()` on the functional host (
   along the last axis then goes run by run (`contiguous`, `mvin_contiguous`, `mvout_contiguous`), the rest element by
   element, so a fault or an overflow names the same element. A block or run that traps is moved again from its first
   element.
-- **Fills.** What an `mvin` fills is written in runs of the scratchpad, each grown by every axis that lies behind it
-  (`fill_box`), 4096 bytes a `write_mem` from one buffer: the part of a block outside a mask's box (`move_block`), and
-  the lanes past the tensor, however the other lanes are moved (`fill_idle_lanes`).
+- **Fills.** The part of a block outside a mask's box is written in runs of the scratchpad, each grown by every axis that
+  lies behind it (`fill_box`), 4096 bytes a `write_mem` from one buffer.
 - **Scratchpad range.** A transfer whose lane-relative scratchpad address reaches `vpu_spad_base_vaddr +
   vpu_spad_size_kb_per_lane * 1024` returns the overflow why and ends (`dma.hpp:563`, `644`).
 - **Descriptor faults.** A descriptor that splits axis 4 or more, has an element size or lane stride of 0, a dimension
