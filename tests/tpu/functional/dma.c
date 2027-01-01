@@ -1,6 +1,6 @@
-// The DMA. Usage: dma <first case> <cases>. A case is a descriptor made from its number (sizes, dimensions, strides,
-// and now and then a mask, skip axes, a bound on memory, an accumulating mvout, indices); it fills the scratchpad and
-// memory from its number, runs an mvin and emits every lane's scratchpad, then an mvout and emits memory.
+// The DMA. Usage: dma <first case> <cases>. A case is a descriptor made from its number (sizes, strides, now and then a
+// mask, skip axes, a bound on memory, an accumulating mvout, indices); it fills the scratchpad and memory, runs an mvin
+// and emits the scratchpad of each lane the tensor has elements in, then runs an mvout and emits memory.
 #include <stddef.h>
 #include <stdlib.h>
 
@@ -127,7 +127,8 @@ static void one(unsigned number) {
   for (unsigned lane = 0; lane < LANES; lane++) fill(spad(lane, 0), WINDOW, d.element_size, finite);
   fill(memory, sizeof memory, d.element_size, finite);
   mvin(number % 3, tensor, spad(0, 8 * random_below(4)));
-  emit_lanes(0, WINDOW);
+  for (unsigned lane = 0; lane < LANES && lane * d.vlane_stride < d.dim_size[d.split_axis]; lane++)
+    emit(spad(lane, 0), WINDOW);
 
   for (unsigned lane = 0; lane < LANES; lane++) fill(spad(lane, 0), WINDOW, d.element_size, finite);
   fill(memory, sizeof memory, d.element_size, finite);
